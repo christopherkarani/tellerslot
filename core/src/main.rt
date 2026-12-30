@@ -349,7 +349,7 @@ fn show(text: &[u8], reply: &[u8], to: &mut Vec<u8>)
     };
     if words.len() < text.len() {
         let size = run(Kind::Figure, left);
-        if size > 0 && size <= 20 {
+        if size > 0 && size <= 20 && size < left.len() {
             append(to, &words);
             append(to, left.split_at(size).0);
             to.push(10);

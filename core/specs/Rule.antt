@@ -185,13 +185,14 @@ before_brace [] = []
 before_brace (c ∷ rest) = cond (eqb c 123) [] (c ∷ before_brace rest)
 
 -- A `show` line repeats its own words if the reply has them. If it has a brace, it repeats the words before
--- the brace and the number that follows them in the reply, of at most 20 characters.
+-- the brace and the number that follows them in the reply. That has at most 20 characters, and something has
+-- to come after it, since a number at the very end may have been cut short.
 abbrev pub shown_words : (words : List ℕ) (is_number : Bool) → Option (List ℕ) → List ℕ
 shown_words _ _ None = []
 shown_words words false (Some _) = words ++ [ 10 ]
 shown_words words true (Some left) =
     let size = run Figure left in
-    cond (eqb size 0 || ltb 20 size) [] (words ++ (take size left ++ [ 10 ]))
+    cond (eqb size 0 || (ltb 20 size || eqb size (length left))) [] (words ++ (take size left ++ [ 10 ]))
 
 abbrev pub shown_by : Option (List ℕ) → (reply : List ℕ) → List ℕ
 shown_by None _ = []
