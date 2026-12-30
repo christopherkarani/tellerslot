@@ -93,5 +93,9 @@ class Service(socketserver.BaseRequestHandler):
         self.request.sendall(f"HTTP/1.1 {status} OK {key}\r\n{heads}Content-Length: {len(body)}\r\n\r\n{body}".encode())
 
 
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = daemon_threads = True
+
+
 if __name__ == "__main__":
-    mock.run(Service, socketserver.ThreadingTCPServer)
+    mock.run(Service, Server)

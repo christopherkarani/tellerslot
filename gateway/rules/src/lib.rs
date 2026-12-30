@@ -264,6 +264,7 @@ impl Rule {
                     Some(Piece::Text(text)) => text.trim_end_matches([' ', '"', ':', '=']),
                     _ => "",
                 };
+                let before = before.rsplit(['"', '&', '?', ' ']).next().unwrap_or("");
                 let is_bare = matches!(i.checked_sub(1).map(|i| &it.pieces[i]), Some(Piece::Text(text)) if text.trim_end().ends_with("\":"));
                 let is_amount = AMOUNTS.iter().any(|word| before.to_ascii_lowercase().ends_with(word));
                 if *piece == Piece::Id && (is_bare || is_amount) {

@@ -498,6 +498,7 @@ def limits(system):
             " assert s.recv(99)==b'refused\\n'")
     same(as_user(AGENT, sys.executable, "-c", code, system.at("gate/gate.sock")).stdout, "", "1,000 refusals")
     same(system.ask("GET /v1/no\n"), "over the daily limit\n", "refusals have a limit too")
+    same([line.split(" ")[-1] for line in system.log().splitlines() if " over-limit " in line], ["changes", "refusals"], "the log names each limit once, also after a restart")
     size = len(system.log())
     system.ask("GET /v1/no\n")
     same(len(system.log()), size, "an agent over its limit can't fill the log")
