@@ -47,3 +47,7 @@ Before the first release, groups of AI agents (Claude) attacked it from differen
 | | A request that waited in the gate was still sent after its client had gone. | It isn't sent. |
 | 4 | An administrator who put the agent in the pipe's Linux group would have let it around everything, with no warning. | The pipe only listens to the gate's user, and the gate refuses such an agent. |
 | | (One of the two agents of this round was stopped by its own safety filter before it had run anything. In its place, `check/system.py mixed` kills the parts at random moments of 240 requests, fills the disk, and changes the rule while a request waits.) | |
+| 5 | Nothing got past the gateway. | |
+| | Some rules allow more than their author may have meant, such as a refund line with no amount, and nothing said so. | RULE.md explains them, and `check` has a note for the most likely ones. |
+| | The log named only the first limit that an agent went over, and README.md was wrong or silent in a few places. | Fixed. |
+| | The servers for the public challenge had a dozen faults, such as a referee that took its own crash for a win. | Fixed. |

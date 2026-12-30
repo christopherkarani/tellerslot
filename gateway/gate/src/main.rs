@@ -57,8 +57,8 @@ struct Counts {
     changes: u64,
     reads: u64,
     refused: u64,
-    /// Whether the log already says that the agent went over.
-    is_noted: bool,
+    /// Which limits the log already says that the agent went over.
+    noted: Vec<String>,
 }
 
 struct Gate {
@@ -224,7 +224,7 @@ fn count_today(gate: &Gate, agent: &Agent, day: &str) -> io::Result<Counts> {
             Some(b"allowed") if only_reads(words.next().unwrap_or(b"")) => counts.reads += 1,
             Some(b"allowed") => counts.changes += 1,
             Some(b"refused" | b"unreadable") => counts.refused += 1,
-            Some(b"over-limit") => counts.is_noted = true,
+            Some(b"over-limit") => counts.noted.push(String::from_utf8_lossy(words.next().unwrap_or(b"")).into_owned()),
             _ => {}
         }
     }
@@ -340,11 +340,12 @@ fn handle(gate: &Gate, agent: &Agent, request: &[u8], from: &UnixStream) -> io::
     // If the disk was full, or the power went, the last line may have no end.
     end_line(&mut log)?;
     let id = new_id()?;
-    let is_over = if only_reads(request) { today.reads >= agent.reads } else { today.changes >= agent.changes };
-    if is_over || today.refused >= agent.refusals {
-        if !today.is_noted {
-            log.write_all(format!("{id} {} {time} over-limit\n", agent.name).as_bytes())?;
-            today.is_noted = true;
+    let (used, most, kind) = if only_reads(request) { (today.reads, agent.reads, "reads") } else { (today.changes, agent.changes, "changes") };
+    let over = if today.refused >= agent.refusals { Some("refusals") } else if used >= most { Some(kind) } else { None };
+    if let Some(kind) = over {
+        if !today.noted.iter().any(|it| it == kind) {
+            log.write_all(format!("{id} {} {time} over-limit {kind}\n", agent.name).as_bytes())?;
+            today.noted.push(kind.into());
         }
         return Ok(OVER_LIMIT.into());
     }
@@ -417,14 +418,18 @@ fn check(path: &str) -> ! {
             }
         }
         let mut is_good = true;
-        for it in read_agents(Path::new(path)) {
+        let agents = read_agents(Path::new(path));
+        if agents.is_empty() {
+            println!("There are no agents yet. Is the # still there, before the example in {path}/agents?");
+        }
+        for it in agents {
             if let Err(e) = read_rule(&it) {
                 println!("PROBLEM {e}");
                 is_good = false;
             }
             println!("{} is user {}, and may use {} for {} changes and {} reads a day", it.name, it.user, it.rule.display(), it.changes, it.reads);
         }
-        println!("This is what the files say. A change to the agents holds once the gate is restarted");
+        println!("This is what the files say. A change to the agents holds once the gate is restarted. The file service isn't checked here: see whether the pipe starts");
         std::process::exit(if is_good { 0 } else { 1 })
     }
     let rule = tellerslot_rules::read(&read_settings(Path::new(path)).unwrap_or_else(|e| stop(format!("{path}: {e}"))));
@@ -432,9 +437,15 @@ fn check(path: &str) -> ! {
         let example = it.filled(|hole| if let Piece::UpTo(top) = hole { top.to_string() } else { "abc_123".into() });
         let about = if it.about.is_empty() { "nothing, as there is no comment above it" } else { &it.about };
         println!("allows  {}\n        for example: {example}\n        the agent is told: {about}", it.template);
+        if it.template.starts_with("GET ") {
+            println!("        it counts as a request that only reads, and the agent is told so too");
+        }
     }
     for it in &rule.shows {
         println!("shows   {it}");
+    }
+    for it in rule.notes() {
+        println!("NOTE    {it}");
     }
     for it in &rule.problems {
         println!("PROBLEM {it}");

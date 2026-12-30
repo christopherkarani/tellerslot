@@ -69,7 +69,7 @@ Never put that user in the groups `tellerslot-pipe`, `tellerslot-gate`, `sudo` o
 Two more things for a machine that matters:
 
 - Before you start, give `/var/log/tellerslot` a disk partition of its own. Nothing is sent when it is full, and an agent that shares it could fill it.
-- Run the agent in a container, or another network namespace. Linux tells every user how many bytes each connection on the machine carried, and so the length of the key and of each reply. Share the gate's folder with it, use the number of the agent's user, and give it no way to root, since root in the container could be any agent: `docker run --user "$(id -u support)" --cap-drop ALL --security-opt no-new-privileges -v /run/tellerslot-stripe:/run/tellerslot-stripe:ro ...`
+- Run the agent in a container, or another network namespace. Linux tells every user how many bytes each connection on the machine carried, and so the length of the key and of each reply. Share the gate's folder with it, use the number of the agent's user, and give it no way to root, since root in the container could be any agent: `docker run --user "$(id -u support)" --cap-drop ALL --security-opt no-new-privileges -v /run/tellerslot-stripe:/run/tellerslot-stripe:ro ...`. The agent needs `tellerslot-mcp` in there too. It runs on images with glibc, such as Debian and Ubuntu, if they aren't older than the machine it was built on.
 
 **5. Write the rule.** Edit `/etc/tellerslot/stripe/support.rule`, and remove the `#` before the example in `/etc/tellerslot/stripe/agents`. Then check both, and start:
 
@@ -103,7 +103,7 @@ s.sendall(b"POST /v1/refunds payment_intent=pi_3ABC&amount=5001\n"); print(s.rec
 
 - To install a newer build, run `sudo dist/install.sh` again. It restarts what is running.
 - `sudo dist/install.sh key stripe` changes the key, and `sudo dist/install.sh remove stripe` deletes the key and the settings, and keeps the log.
-- A change to a rule holds from the next request on. An agent that is connected may have to list its tools again. After a change to `agents`, restart the gate. Take an agent out of that file, and restart, before you delete its Linux user, as Linux gives the number to the next one. After a change to `service`, restart the pipe.
+- A change to a rule holds from the next request on. An agent that is connected may have to list its tools again. After a change to `agents`, run `sudo tellerslot-gate check /etc/tellerslot/stripe` and then restart the gate. A mistake in that file, or a user in it that doesn't exist, stops all agents of the service. Take an agent out of that file, and restart, before you delete its Linux user, as Linux gives the number to the next one. After a change to `service`, restart the pipe.
 - For another service, use `add` with another name. All pipes run as the same Linux user.
 
 ## Rules
@@ -123,7 +123,7 @@ A rule is a list of `allow` and `show` lines. The comment above an `allow` line 
 
 The agent also gets the three-digit status. Agents can read all rule files, with their comments, so keep secrets out of them. [RULE.md](RULE.md) has every detail. A rule file with a mistake lets nothing through, and the agent is told `not sent`.
 
-Think about what a rule adds up to. "Refund up to $50.00" allows many refunds of $50.00, so set `changes` in the `agents` file to how many requests that change something you can live with in a day. A GET counts as one that only reads. There is no limit on the total amount, and the amount is in whatever currency the payment has. After 1,000 refused requests in a day, an agent gets nothing more until midnight UTC. (Put `refusals 5000` at the end of its line in `agents` for another number.)
+Think about what a rule adds up to. "Refund up to $50.00" allows many refunds of $50.00, so set `changes` in the `agents` file to how many requests that change something you can live with in a day. A GET counts as one that only reads, and the agent is told that it does. So if a GET of this service changes something, `changes` doesn't limit it. There is no limit on the total amount, and the amount is in whatever currency the payment has. After 1,000 refused requests in a day, an agent gets nothing more until midnight UTC. (Put `refusals 5000` at the end of its line in `agents` for another number.)
 
 ## The log
 
@@ -138,9 +138,9 @@ Think about what a rule adds up to. "Refund up to $50.00" allows many refunds of
 The first is on disk before anything is sent. If the disk is full, nothing is sent. Look for these:
 
 - `allowed` with no `done` line, `done could not finish`, or `done no status`: the service may or may not have got the request. Look there before you try again. Tellerslot never sends anything twice by itself.
-- `over-limit`: the agent has used up a limit for the day. Its later requests of that kind aren't sent that day, and not logged either.
+- `over-limit changes`, `reads` or `refusals`: the agent has used up that limit for the day. Later requests that it stops aren't sent, and not logged either.
 
-What went wrong before a request could be sent, such as a mistake in the rule, is in the gate's journal. The log isn't deleted by itself. The day's counts are read from it, so don't move or delete today's file, or rename an agent, unless you want its count to start again.
+Why a request got `no status` is in the pipe's journal (`journalctl -u tellerslot-pipe@stripe`). A misspelled host looks like that too. What stopped a request before that, such as a mistake in the rule, is in the gate's journal. The log isn't deleted by itself. The day's counts are read from it, so don't move or delete today's file, or rename an agent, unless you want its count to start again, which it does once the gate is restarted.
 
 ## What is proved, and what isn't
 
@@ -170,7 +170,7 @@ sudo python3 ../check/attack.py ./tellerslot-core .               # tries to gue
 python3 ../check/bugs.py                                          # plants bugs in the core, which the proof must refuse
 ```
 
-These need `python3`, `strace` and `openssl`. `attack.py` can also show that it does find a key where there is a leak: build a second set of programs with `check/leaky-pipe.patch` applied to `gateway`, and give their folder as a third argument.
+These need `python3`, `strace` and `openssl`, and a `/tmp` that programs can run from (or another folder in `TMPDIR`). `attack.py` can also show that it does find a key where there is a leak: build a second set of programs with `check/leaky-pipe.patch` applied to `gateway`, and give their folder as a third argument.
 
 ## Licence
 

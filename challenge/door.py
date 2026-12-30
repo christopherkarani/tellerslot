@@ -13,8 +13,9 @@ import sys
 import time
 
 GATE, PORT = sys.argv[1], int(sys.argv[2])
-A_SECOND, AT_ONCE, A_DAY = 5, 50, 20000  # requests, for each player
+A_SECOND, AT_ONCE, A_DAY = 5, 50, 10000  # requests, for each player
 CONNECTIONS, FOR_ONE = 300, 5
+LONGEST = 1000  # bytes, so that a month of play fits on the disk
 PATIENCE = 60
 
 open_now = collections.Counter()
@@ -23,10 +24,10 @@ turns = asyncio.Semaphore(8)  # fewer than the gate lets wait
 
 
 def player_of(address):
-    """An IPv6 household has a whole /64."""
+    """An IPv6 household may have a whole /56."""
     it = ipaddress.ip_address(address.split("%")[0])
     it = getattr(it, "ipv4_mapped", None) or it
-    return str(it if it.version == 4 else ipaddress.ip_network((it, 64), strict=False))
+    return str(it if it.version == 4 else ipaddress.ip_network((it, 56), strict=False))
 
 
 def may_ask(player):
@@ -60,7 +61,10 @@ async def serve(reader, writer):
         return writer.close()
     open_now[player] += 1
     try:
-        while line := await asyncio.wait_for(reader.read(1) if reader.at_eof() else read_line(reader), PATIENCE):
+        while line := await asyncio.wait_for(read_line(reader), PATIENCE):
+            if len(line) > LONGEST:
+                writer.write(b"too long for the challenge\n")
+                break
             answer = await ask(line) if may_ask(player) else b"slow down\n"
             # An empty line shows where one answer ends.
             writer.write((answer or b"no answer\n") + b"\n")
@@ -75,17 +79,17 @@ async def serve(reader, writer):
 
 
 async def read_line(reader):
-    """A line, or what there is if it is longer than the gate reads or has no end."""
+    """A line, or what there is if it is too long or has no end."""
     try:
         return await reader.readuntil(b"\n")
     except asyncio.IncompleteReadError as e:
         return e.partial
     except asyncio.LimitOverrunError:
-        return await reader.readexactly(4097)
+        return await reader.read(LONGEST + 1)
 
 
 async def main():
-    async with await asyncio.start_server(serve, None, PORT, limit=4096) as server:
+    async with await asyncio.start_server(serve, None, PORT, limit=LONGEST) as server:
         await server.serve_forever()
 
 

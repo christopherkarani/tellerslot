@@ -250,6 +250,53 @@ pub fn read(text: &[u8]) -> Rule {
     rule
 }
 
+/// Words for how much of something there is.
+const AMOUNTS: [&str; 6] = ["amount", "quantity", "price", "total", "count", "limit"];
+
+impl Rule {
+    /// What is no mistake, but may allow more than was meant. The gate uses such a rule all the same.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        for it in &self.allows {
+            let line = &it.template;
+            for (i, piece) in it.pieces.iter().enumerate() {
+                let before = match i.checked_sub(1).map(|i| &it.pieces[i]) {
+                    Some(Piece::Text(text)) => text.trim_end_matches([' ', '"', ':', '=']),
+                    _ => "",
+                };
+                let is_bare = matches!(i.checked_sub(1).map(|i| &it.pieces[i]), Some(Piece::Text(text)) if text.trim_end().ends_with("\":"));
+                let is_amount = AMOUNTS.iter().any(|word| before.to_ascii_lowercase().ends_with(word));
+                if *piece == Piece::Id && (is_bare || is_amount) {
+                    notes.push(format!("{line}\n        the {{id}} after {before} also fits any number, such as 9999999 or -500. Use {{1..N}} for a number, or quotes for an id"));
+                }
+                if let [Piece::UpTo(top), Piece::Text(dot), Piece::UpTo(more), ..] = &it.pieces[i..] {
+                    if dot == "." {
+                        notes.push(format!("{line}\n        {{1..{top}}}.{{1..{more}}} goes up to {top}.{more}, and not to {top}"));
+                    }
+                }
+            }
+            let own = fields(line);
+            if let Some(other) = self.allows.iter().find(|it| it.template != *line && head(&it.template) == head(line) && own.is_subset(&fields(&it.template)) && own != fields(&it.template)) {
+                notes.push(format!("{line}\n        leaves out what this line sets a limit for, and one line that fits is enough:\n        {}", other.template));
+            }
+        }
+        notes
+    }
+}
+
+/// The method and the path.
+fn head(template: &str) -> &str {
+    let end = template.match_indices([' ', '?']).nth(1).map_or(template.len(), |it| it.0);
+    &template[..end]
+}
+
+/// The names of what is sent, in a form, a query or JSON.
+fn fields(template: &str) -> std::collections::BTreeSet<&str> {
+    let rest = &template[head(template).len()..];
+    let names = rest.split(['&', ',', '?', ' ']).filter_map(|it| it.split_once(['=', ':']));
+    names.map(|it| it.0.trim_matches(['"', '{', ' '])).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +307,19 @@ mod tests {
         assert!(rule.problems.is_empty(), "{:?}", rule.problems);
         assert_eq!(rule.allows[0].about, "Refund a payment");
         assert_eq!(rule.allows[0].pieces[1..], [Piece::Id, Piece::Text("&amount=".into()), Piece::UpTo(5000)]);
+    }
+
+    #[test]
+    fn warns() {
+        for (rule, count) in [
+            ("allow POST /a p={id}&amount={1..5}\n", 0), ("allow POST /a p={id}&amount={id}\n", 1), ("allow POST /a p={id}\nallow POST /a p={id}&amount={1..5}\n", 1),
+            ("allow POST /a {{\"p\":\"{id}\",\"n\":{1..5}}\n", 0), ("allow POST /a {{\"p\": {id}}\n", 1), ("allow POST /a n={1..50}.{1..99}\n", 1),
+            ("allow GET /a\nallow GET /a?limit={1..9}\n", 1), ("allow GET /a/{id}\nallow POST /a/{id} x={1..5}\n", 0), ("allow POST /a {{\"n\":{1..5}}\nallow POST /a {{\"n\":{1..5},\"m\":{1..3}}\n", 1),
+        ] {
+            let rule = read(rule.as_bytes());
+            assert!(rule.problems.is_empty());
+            assert_eq!(rule.notes().len(), count, "{:?}", rule.notes());
+        }
     }
 
     #[test]

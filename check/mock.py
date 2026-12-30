@@ -109,12 +109,12 @@ class Service(BaseHTTPRequestHandler):
         self.wfile.write(text)
 
 
-def run(service):
+def run(service, kind=ThreadingHTTPServer):
     if not os.path.exists(path("ca.pem")):
         certificates()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(path("tls.pem"), path("tls.key"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), service)
+    server = kind(("127.0.0.1", port), service)
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     print("ready", flush=True)
     server.serve_forever()

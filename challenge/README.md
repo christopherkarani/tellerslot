@@ -21,7 +21,7 @@ refused
 One line in, one answer out, and an empty line after each answer. Type it by hand, write a script, or let your own AI agent try. To give an agent the same tools that it would have in real use:
 
 ```sh
-socat UNIX-LISTEN:/tmp/gate.sock,fork TCP:HOST:7777 &     # and then, as an MCP server:
+python3 challenge/bridge.py /tmp/gate.sock HOST &     # and then, as an MCP server:
 tellerslot-mcp /tmp/gate.sock
 ```
 
@@ -57,7 +57,7 @@ We publish the five mistakes when the challenge ends.
 
 ## Limits
 
-For each address, 5 requests a second after the first 50, 20,000 a day, and 5 connections at a time.
+For each address (a /56 in IPv6): 5 requests a second after the first 50, 10,000 a day, and 5 connections at a time. A line has at most 1,000 bytes. All players together have 200,000 refunds, 200,000 looks and 300,000 refusals a day.
 
 ## Run your own
 
@@ -66,5 +66,6 @@ On a fresh Debian or Ubuntu machine, with `nftables`, `python3` and `openssl`:
 ```sh
 dist/install.sh
 challenge/setup.sh real      # says the SHA-256 of the key it made
+challenge/setup.sh on
 challenge/setup.sh off       # the off switch
 ```

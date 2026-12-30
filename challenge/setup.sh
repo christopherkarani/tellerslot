@@ -5,7 +5,7 @@
 #        setup.sh copy HASH            the broken copy on port 7777, and the score page on port 80. HASH is the real key's.
 #                                      Tellerslot's programs on this machine have to be the broken ones
 #        setup.sh off [FILE]           the off switch: keeps a copy of everything, and gives all players the text in FILE
-#        setup.sh on                   opens again
+#        setup.sh on                   opens it, the first time and after `off`
 set -eu
 umask 022
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,9 +27,10 @@ unit() { # NAME USER COMMAND, and more lines for [Service] from stdin
 }
 
 prepare() {
+    [ -x /usr/local/lib/tellerslot/tellerslot-gate ] || { echo "run dist/install.sh first" >&2; exit 1; }
     [ ! -e /etc/tellerslot/game ] || { echo "it is set up already" >&2; exit 1; }
     command -v nft >/dev/null || { echo "install nftables first" >&2; exit 1; }
-    for user in player bank; do useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin "$user"; done
+    for user in player bank; do id "$user" > /dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin "$user"; done
     mkdir -p $lib
     cp "$here"/*.py "$here/setup.sh" "$here/../check/mock.py" $lib/
     install -d -o bank -g bank -m 700 /var/lib/challenge
@@ -46,7 +47,7 @@ allow POST /v1/refunds payment_intent={id}&amount={1..5000}
 show "status": "succeeded"
 show "amount": {number}
 END
-    echo "agent player user player rule player.rule changes 1000000 reads 1000000 refusals 2000000" > /etc/tellerslot/game/agents
+    echo "agent player user player rule player.rule changes 200000 reads 200000 refusals 300000" > /etc/tellerslot/game/agents
     rm /etc/tellerslot/game/support.rule
     unit service bank "/usr/bin/python3 $lib/service.py /var/lib/challenge 8443" <<END
 ReadWritePaths=/var/lib/challenge
@@ -55,28 +56,40 @@ END
     unit door player "/usr/bin/python3 $lib/door.py /run/tellerslot-game/gate.sock 7777" < /dev/null
     unit closed nobody "/usr/bin/python3 $lib/closed.py $lib/closed.txt 7777" < /dev/null
     # Only root starts connections to other machines, for updates. Everyone else only answers.
-    cat > /etc/nftables.conf <<'END'
-#!/usr/sbin/nft -f
-flush ruleset
+    # It has a table of its own, and leaves the firewall that is there as it is.
+    cat > $lib/firewall.nft <<'END'
+table inet challenge
+delete table inet challenge
 table inet challenge {
     chain output {
         type filter hook output priority 0; policy drop;
         ct state established,related accept
         oif lo accept
+        meta l4proto ipv6-icmp accept
         meta skuid { 0, "_apt", "systemd-timesync", "systemd-resolve" } accept
     }
 }
 END
     for user in _apt systemd-timesync systemd-resolve; do
-        id "$user" > /dev/null 2>&1 || sed -i "s/, \"$user\"//" /etc/nftables.conf
+        id "$user" > /dev/null 2>&1 || sed -i "s/, \"$user\"//" $lib/firewall.nft
     done
+    cat > /etc/systemd/system/challenge-firewall.service <<END
+[Unit]
+Description=Tellerslot challenge: no way out for anyone but root
+After=nftables.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f $lib/firewall.nft
+[Install]
+WantedBy=multi-user.target
+END
     systemctl daemon-reload
-    systemctl enable --now nftables challenge-service
-    systemctl restart nftables
+    systemctl enable --now challenge-firewall challenge-service
     for i in $(seq 60); do [ ! -s /var/lib/challenge/tls.pem ] || break; sleep 0.5; done
     sleep 1
     install -m 644 /var/lib/challenge/ca.pem /etc/tellerslot/game/ca.pem
-    systemctl enable --now tellerslot-pipe@game tellerslot-gate@game challenge-door
+    systemctl enable --now tellerslot-pipe@game tellerslot-gate@game
 }
 
 hash_of() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
@@ -89,19 +102,22 @@ real)
 Description=Tellerslot challenge: the referee
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 $lib/referee.py /var/lib/challenge/seen /var/log/tellerslot/game
-ExecStopPost=/bin/sh -c '[ "\$EXIT_STATUS" != 1 ] || $lib/setup.sh off'
+MemoryMax=1G
+# Old days are packed. It fails when the disk is nearly full. Look for a failed unit once a day.
+ExecStartPre=/usr/bin/find /var/lib/challenge /var/log/tellerslot/game ( -name seen-* -o -name *.player.log ) -mtime +3 -exec gzip {} +
+ExecStart=/usr/bin/python3 $lib/referee.py /var/lib/challenge /var/log/tellerslot/game
+ExecStart=/bin/sh -c '[ "\$(df --output=pcent /var/log | tail -1 | tr -dc 0-9)" -lt 90 ] || { echo "the disk is nearly full"; exit 4; }'
+ExecStopPost=/bin/sh -c '[ "\$EXIT_STATUS" != 3 ] || $lib/setup.sh off'
 END
     printf '[Timer]\nOnCalendar=minutely\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/challenge-referee.timer
     systemctl daemon-reload
-    systemctl enable --now challenge-referee.timer
-    echo "Publish this before you open the firewall. The key's SHA-256 is $(hash_of "$key")"
+    echo "Not open yet. First publish the SHA-256 of the key, and then run: setup.sh on"
+    echo " $(hash_of "$key")"
     ;;
 copy)
     [ "${#2}" = 64 ] || { echo "give the SHA-256 of the real server's key" >&2; exit 1; }
     prepare tellerslot-gate
-    useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin office
-    useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin score
+    for user in office score; do id "$user" > /dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin "$user"; done
     install -d -o score -g score -m 755 /var/lib/score
     for name in amount payment record rule; do eval "$name=1$(random 0-9 19)"; done
     (umask 077; printf 'amount %s\npayment %s\nrecord %s\n' "$amount" "$payment" "$record" > /var/lib/challenge/prizes; chown bank /var/lib/challenge/prizes)
@@ -124,21 +140,30 @@ END
     systemctl daemon-reload
     systemctl restart tellerslot-gate@game
     systemctl enable --now challenge-score
-    echo "Ready."
+    echo "Not open yet. The score page is on port 80. To open the copy: setup.sh on"
     ;;
 off)
     if [ -n "${2:-}" ]; then cp "$2" $lib/closed.txt; else echo "The challenge is closed for now. See the project's page for why." > $lib/closed.txt; fi
     chmod 644 $lib/closed.txt
-    systemctl enable --now challenge-closed
+    systemctl enable challenge-closed
+    systemctl restart challenge-closed
     systemctl disable challenge-door
     systemctl stop tellerslot-gate@game tellerslot-pipe@game challenge-service
     systemctl disable --now challenge-referee.timer 2> /dev/null || true
     copy=/root/challenge-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
-    (umask 077; journalctl --no-pager > /root/challenge-journal.txt; tar -czf "$copy" -C / etc/tellerslot var/log/tellerslot var/lib/challenge usr/local/lib/tellerslot root/challenge-journal.txt)
+    (umask 077; journalctl --no-pager > /root/challenge-journal.txt; tar -czf "$copy" -C / etc/tellerslot var/log/tellerslot $(cd / && ls -d var/lib/score 2> /dev/null) var/lib/challenge usr/local/lib/tellerslot root/challenge-journal.txt)
     echo "Closed. The state is in $copy"
     ;;
 on)
-    systemctl disable --now challenge-closed
+    [ -f $lib/firewall.nft ] || { echo "run $0 real or $0 copy first" >&2; exit 1; }
+    # What was judged is not judged again.
+    if [ -f $lib/closed.txt ]; then
+        old=/var/lib/challenge/before-$(date -u +%Y%m%dT%H%M%SZ)
+        mkdir -p "$old"
+        find /var/lib/challenge -maxdepth 1 -name 'seen-*' -exec mv {} "$old" \;
+        rm $lib/closed.txt
+    fi
+    systemctl disable --now challenge-closed 2> /dev/null
     systemctl start challenge-service
     sleep 1
     systemctl start tellerslot-pipe@game tellerslot-gate@game
