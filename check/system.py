@@ -120,7 +120,8 @@ class System:
 
     def ask(self, text, uid=AGENT):
         """Asks from a process of that user, as an agent would."""
-        code = ("import socket,sys\ns=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(sys.stdin.buffer.read());s.shutdown(1)\n"
+        code = ("import socket,sys\ns=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1])\n"
+                "try:s.sendall(sys.stdin.buffer.read());s.shutdown(1)\nexcept BrokenPipeError:pass\n"
                 "while b:=s.recv(65536):sys.stdout.buffer.write(b)")
         text = text if isinstance(text, bytes) else text.encode()
         return subprocess.run(user(uid) + [sys.executable, "-c", code, self.at("gate/gate.sock")], input=text, stdout=subprocess.PIPE).stdout.decode()
@@ -215,6 +216,26 @@ def users(system):
     true(re.search(r"Max core file size +0 +0 ", limits), "the pipe leaves no crash dump")
 
 
+def busy(system):
+    """A gate that answers and leaves before it has read the request."""
+    path = system.at("busy.sock")
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path), server.listen()
+    def answer():
+        for reply in (b"allow GET /v1/a/{id}\n", b"allow GET /v1/a/{id}\n", b"busy\n"):
+            one = server.accept()[0]
+            if reply != b"busy\n":
+                one.recv(99)
+            one.sendall(reply), one.close()
+    threading.Thread(target=answer, daemon=True).start()
+    it = subprocess.Popen([system.programs + "/tellerslot-mcp", path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    for method, params in (("tools/list", {}), ("tools/call", {"name": "get_v1_a", "arguments": {"a": "x"}})):
+        it.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n"), it.stdin.flush()
+        reply = it.stdout.readline()
+    true("known" not in reply and "busy" in reply, "MCP: an answer that comes before the request was read: " + reply[:150])
+    it.stdin.close(), it.wait()
+
+
 def tools(system):
     it = subprocess.Popen(user(AGENT) + [system.at("tellerslot-mcp"), system.at("gate/gate.sock")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, errors="surrogateescape")
 
@@ -261,8 +282,10 @@ def tools(system):
     system.write("etc/support.rule", good)
     it.stdin.write('[{"jsonrpc":"2.0","id":"a","method":"ping"},{"jsonrpc":"2.0","method":"x"},{"jsonrpc":"2.0","id":"b","method":"ping"}]\n\udcff\n')
     it.stdin.flush()
-    same([one["id"] for one in json.loads(it.stdout.readline())], ["a", "b"], "MCP: several calls in one line")
-    same(json.loads(it.stdout.readline())["error"]["code"], -32700, "MCP: a line that isn't text")
+    # These come from two threads, so in either order
+    several, bad = sorted((json.loads(it.stdout.readline()) for _ in range(2)), key=lambda it: isinstance(it, dict))
+    same([one["id"] for one in several], ["a", "b"], "MCP: several calls in one line")
+    same(bad["error"]["code"], -32700, "MCP: a line that isn't text")
     def send(message):
         it.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
         it.stdin.flush()
@@ -514,7 +537,7 @@ def with_system(tests, **settings):
 
 
 GROUPS = {
-    "features": lambda: with_system([requests, records, users, tools, trouble, gone, torn]),
+    "features": lambda: with_system([requests, records, users, busy, tools, trouble, gone, torn]),
     "slow": lambda: with_system([slow]),
     "limits": lambda: with_system([limits], limits=(3, 9)),
     "mixed": lambda: with_disk(lambda: with_system([mixed], limits=(150, 9))),

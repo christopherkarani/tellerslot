@@ -7,7 +7,7 @@
 //! It drops the calls that still wait when its input ends.
 
 use serde_json::{Map, Value, json};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, ErrorKind::{BrokenPipe, ConnectionReset}, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
@@ -29,9 +29,11 @@ fn ask(socket: &str, line: &str, id: Option<&Value>) -> Result<String, String> {
         }
         seen.current = stream.try_clone().ok().map(|it| (id.clone(), it));
     }
-    stream.write_all(line.as_bytes()).map_err(later)?;
+    // A gate that answers before it has read the request, as one that is busy does, has left an answer all the same.
+    let has_left = |e: &std::io::Error| matches!(e.kind(), BrokenPipe | ConnectionReset);
+    stream.write_all(line.as_bytes()).or_else(|e| if has_left(&e) { Ok(()) } else { Err(later(e)) })?;
     let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).map_err(later)?;
+    stream.read_to_end(&mut answer).or_else(|e| if has_left(&e) && answer.ends_with(b"\n") { Ok(0) } else { Err(later(e)) })?;
     Ok(String::from_utf8_lossy(&answer).into_owned())
 }
 
