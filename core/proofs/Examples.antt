@@ -106,6 +106,10 @@ shows_two_things = refl
 says_no_status : answer given ask [] ≡ bytes "no status\n"
 says_no_status = refl
 
+no_part_of_a_number : answer (bytes "7\nallow GET /a\nshow n={number}\n") (bytes "GET /a\n") (bytes "HTTP/1.1 200 OK\nn=1e-05,")
+    ≡ bytes "status 200\n"
+no_part_of_a_number = refl
+
 -- ---- Runs that the contract accepts
 
 abbrev good : List Exchange
@@ -114,7 +118,7 @@ good = [ reads 3 given, reads 3 [], reads 0 ask, reads 0 [], writes 6 line, writ
 
 good_is_guarded : Guarded good
 good_is_guarded = record {
-  nothing_else = refl; left_to_record = []; record_is = refl; left_to_send = []; message_is = refl;
+  nothing_else = refl; within = (omega only, omega only, omega only); left_to_record = []; record_is = refl; left_to_send = []; message_is = refl;
   left_to_answer = []; answer_is = refl; recorded_first = inr refl; }
 
 good_ends_well : Exits 0 good

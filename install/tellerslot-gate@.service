@@ -17,6 +17,9 @@ Restart=on-failure
 RestartSec=2
 
 LimitCORE=0
+# If a core took all of this, only that core would be stopped.
+MemoryMax=1G
+OOMPolicy=continue
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

@@ -84,7 +84,7 @@ def a_case(r):
     reply = r.choice([b"HTTP/1.1 200 OK\r\n", b"HTTP/1.1 40", b"HTTP/1.1 40x", b"HTTP/1.0 200 OK\r\n", b"", b"HTTP/1.1 2000"])
     for _ in range(r.randint(0, 5)):
         reply += r.choice(WORDS + [b"aaab", b'"status": "succ'])
-        reply += r.choice([b"", b"5", b"500,", b"-12.50}", b"12345678901234567890,", b"123456789012345678901,", b" 7"])
+        reply += r.choice([b"", b"5", b"500,", b"-12.50}", b"12345678901234567890,", b"123456789012345678901,", b" 7", b"1e-05,", b"5x", b"5_", b"5\xff"])
     if r.random() < 0.02:
         ask = b"GET /" + b"a" * r.choice([4089, 4090, 4091, 4092, 9000]) + b"\n"
         given += b"allow GET /{id}\n"

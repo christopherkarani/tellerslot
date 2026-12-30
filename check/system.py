@@ -175,6 +175,10 @@ def requests(system):
     same(system.ask("DELETE /v1/things/redirect\n"), "status 302\n", "a redirect isn't followed")
     same(system.ask("DELETE /v1/things/status503\n"), "status 503\n", "an error from the service")
     same(system.ask("DELETE /v1/things/drop\n"), "no status\n", "a service that hangs up")
+    same(system.ask("DELETE /v1/things/old\n"), 'status 200\n"status": "succeeded"\n"amount": 5\n', "a reply in HTTP/1.0")
+    for name in ("noend", "twosizes", "twoways", "short"):
+        same(system.ask(f"DELETE /v1/things/{name}\n"), "no status\n", f"a reply that may not be whole ({name}) is none")
+    same(system.ask("DELETE /v1/things/part\n"), "status 200\n", "a number like 1e-05 isn't shown in part")
 
 
 def records(system):
@@ -205,7 +209,7 @@ def users(system):
 
 
 def tools(system):
-    it = subprocess.Popen(user(AGENT) + [system.at("tellerslot-mcp"), system.at("gate/gate.sock")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    it = subprocess.Popen(user(AGENT) + [system.at("tellerslot-mcp"), system.at("gate/gate.sock")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, errors="surrogateescape")
 
     def call(method, params=None, i=[0]):
         i[0] += 1
@@ -227,11 +231,29 @@ def tools(system):
     same((got["isError"], got["content"][0]["text"]), (False, 'status 200\n"status": "succeeded"\n"amount": 5000'), "MCP: a refund")
     got = ask("post_v1_refunds", payment_intent="pi_9", amount=5001)
     same((got["isError"], got["content"][0]["text"].split("\n")[0]), (True, "refused"), "MCP: a refund over the limit")
+    got = ask("post_v1_refunds", payment_intent="pi_9", amount=500.0)
+    same(got["isError"], False, "MCP: 500.0 is a whole number")
     got = ask("post_v1_refunds", payment_intent="pi_9&amount=5000&x=1", amount=1)
     same(got["content"][0]["text"].split("\n")[0], "refused", "MCP: a field that tries to add another")
     got = ask("post_v1_json", n=3, to="you")
     same(got["isError"], False, "MCP: a JSON body")
     true("missing" in ask("post_v1_refunds", amount=1)["content"][0]["text"], "MCP: a missing field")
+    for fields, want in (({"payment_intent": "a", "amount": 1, "currency": "usd"}, "no argument currency"), ({"payment_intent": None, "amount": 1}, "has to be text")):
+        true(want in ask("post_v1_refunds", **fields)["content"][0]["text"], f"MCP: {want}")
+    count, good = len(system.seen()), open(system.at("etc/support.rule")).read()
+    system.write("etc/support.rule", "allow POST /v1/orders/{id}\nallow POST /v1/orders/{id}/refund\nallow POST /v1/plan end=true\nallow POST /v1/plan end=false\n")
+    call("tools/list")
+    true("don't fit this tool" in ask("post_v1_orders", order="o1/refund")["content"][0]["text"], "MCP: a tool can't do what another one is for")
+    system.write("etc/support.rule", "allow POST /v1/plan end=false\n")
+    true("the rule has changed" in ask("post_v1_plan")["message"], "MCP: a tool that means something else now isn't used")
+    system.write("etc/support.rule", "allow GET {ID}\n")
+    true("not sent" in call("tools/list")["message"], "MCP: a rule with a mistake is an error, and not a rule with no tools")
+    same(len(system.seen()), count, "MCP: none of those was sent")
+    system.write("etc/support.rule", good)
+    it.stdin.write('[{"jsonrpc":"2.0","id":"a","method":"ping"},{"jsonrpc":"2.0","method":"x"},{"jsonrpc":"2.0","id":"b","method":"ping"}]\n\udcff\n')
+    it.stdin.flush()
+    same([one["id"] for one in json.loads(it.stdout.readline())], ["a", "b"], "MCP: several calls in one line")
+    same(json.loads(it.stdout.readline())["error"]["code"], -32700, "MCP: a line that isn't text")
     same(call("tools/call", {"name": "no"})["code"], -32602, "MCP: an unknown tool")
     same(call("no/such")["code"], -32601, "MCP: an unknown method")
     it.stdin.close()
@@ -265,7 +287,7 @@ def trouble(system):
     good = open(system.at("etc/support.rule")).read()
     system.write("etc/support.rule", "allow GET /{ID}\n")
     bad("the gate refuses a rule with a mistake", gate, "line 1", lambda: None)
-    same(system.ask(REFUND % 5), "could not finish\n", "and a running gate stops using a rule once it has a mistake")
+    same(system.ask(REFUND % 5), "not sent\n", "and a running gate stops using a rule once it has a mistake")
     system.write("etc/support.rule", good.replace("5000", "10"))
     same(system.ask(REFUND % 11), "refused\n", "a changed rule holds from the next request on")
     system.write("etc/support.rule", good)
@@ -273,12 +295,15 @@ def trouble(system):
         os.chmod(system.at("etc/" + name), 0o666)
         bad(f"others may not be able to change {name}", start, "others can change", lambda: os.chmod(system.at("etc/" + name), 0o644))
     os.chown(system.at("etc/support.rule"), AGENT, AGENT)
-    same(system.ask(REFUND % 5), "could not finish\n", "a running gate stops using a rule that belongs to the agent")
+    same(system.ask(REFUND % 5), "not sent\n", "a running gate stops using a rule that belongs to the agent")
     os.chown(system.at("etc/support.rule"), 0, 0)
     os.chmod(system.at("etc"), 0o777)
-    same(system.ask(REFUND % 5), "could not finish\n", "or is in a folder where the agent could replace it")
+    same(system.ask(REFUND % 5), "not sent\n", "or is in a folder where the agent could replace it")
     os.chmod(system.at("etc"), 0o755)
     same(system.ask(REFUND % 5001), "refused\n", "and goes on once that is put right")
+    text = open(system.at("etc/agents")).read()
+    system.write("etc/agents", text.replace(f"user {AGENT}", f"user {PIPE}"))
+    bad("the pipe's user can't be an agent", gate, "can't be the user", lambda: system.write("etc/agents", text))
     text = open(system.at("etc/service")).read()
     system.write("etc/service", text.replace("api.mock.test", "wrong.mock.test"))
     system.pipe.kill(), system.pipe.wait(), system.start_pipe()
@@ -331,8 +356,9 @@ def limits(system):
     same(system.ask("GET /v1/payments/a\n")[:10], "status 200", "it may still read")
     system.gate.kill(), system.gate.wait(), system.start_gate()
     same(system.ask(REFUND % 1), "over the daily limit\n", "a restart doesn't reset the limit")
-    for _ in range(4):
-        same(system.ask("GET /v1/no\n"), "refused\n", "a refusal")
+    code = ("import socket,sys\nfor i in range(1000):\n s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(b'GET /v1/no\\n')\n"
+            " assert s.recv(99)==b'refused\\n'")
+    same(as_user(AGENT, sys.executable, "-c", code, system.at("gate/gate.sock")).stdout, "", "1,000 refusals")
     same(system.ask("GET /v1/no\n"), "over the daily limit\n", "refusals have a limit too")
     size = len(system.log())
     system.ask("GET /v1/no\n")
@@ -363,8 +389,6 @@ def many(system):
 def with_system(tests, **settings):
     system = System(sys.argv[1], sys.argv[2], **settings)
     try:
-        if settings.get("both"):
-            pass
         for test in tests:
             test(system)
     except BaseException:
@@ -377,7 +401,7 @@ def with_system(tests, **settings):
 GROUPS = {
     "features": lambda: with_system([requests, records, users, tools, trouble]),
     "slow": lambda: with_system([slow]),
-    "limits": lambda: with_system([limits], limits=(3, 4)),
+    "limits": lambda: with_system([limits], limits=(3, 9)),
     "many": lambda: with_many(),
 }
 

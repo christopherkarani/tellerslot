@@ -118,7 +118,7 @@ def show(text, reply):
         return words + b"\n"
     start = place + len(words)
     end = run_end(reply, start, NUMBER_BYTES)
-    if 1 <= end - start <= 20 and end < len(reply):
+    if 1 <= end - start <= 20 and end < len(reply) and reply[end] not in ID_LETTERS:
         return words + reply[start:end] + b"\n"
     return b""
 

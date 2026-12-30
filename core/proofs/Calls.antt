@@ -8,7 +8,7 @@ from Rattle.std.specs.System.Io use
     Exchange, GivesUp, Reads, Writes, WritesOn, bytes_in, bytes_out, bytes_read, count_of, decode, input_of,
     is_transfer, joined, no_write_yet, one_more_write, output_of
 from Rattle.teller.specs use
-    Finished, Guarded, ReadFails, ReadUpTo, Reading, ReadsAll, StoppedBy, allowed, answer, entry,
+    Finished, Guarded, Within, ReadFails, ReadUpTo, Reading, ReadsAll, StoppedBy, allowed, answer, entry,
     gave_nothing, has_failed,
     is_end, is_failure, is_ours, message, nothing_yet, one_more
 from RattleGenerated.Prelude use Err, Ok, Result
@@ -204,16 +204,18 @@ pub record Did (calls : List Exchange) (given ask reply recorded sent told : Lis
   pub recorded_out : bytes_out 6 calls ≡ recorded
   pub sent_out : bytes_out 4 calls ≡ sent
   pub told_out : bytes_out 1 calls ≡ told
+  pub within : Within given ask reply
 
 pub at_first : Did [] [] [] [] [] [] []
 at_first = record {
   only = refl; given_in = refl; ask_in = refl; reply_in = refl; recorded_out = refl; sent_out = refl;
-  told_out = refl }
+  told_out = refl; within = (omega only, omega only, omega only) }
 
 mod _ {before after : List Exchange} {given ask reply recorded sent told : List ℕ} where
   pub read_given : {got : List ℕ} → Did before given ask reply recorded sent told → Reading 3 before after got
+      → length (given ++ got) ≤ 65536
       → Did after (given ++ got) ask reply recorded sent told
-  read_given {got} so_far reading = let it = reads_move refl reading in record {
+  read_given {got} so_far reading fits = let it = reads_move refl reading in record {
     only = it.ours so_far.only;
     given_in = it.in_is 3 ∙ ap (◌++ got) so_far.given_in;
     ask_in = it.in_is 0 ∙ append_nothing _ ∙ so_far.ask_in;
@@ -221,11 +223,13 @@ mod _ {before after : List Exchange} {given ask reply recorded sent told : List 
     recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
     sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
     told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+    within = (fits, so_far.within.1, so_far.within.2);
   }
 
   pub read_ask : {got : List ℕ} → Did before given ask reply recorded sent told → Reading 0 before after got
+      → length (ask ++ got) ≤ 4097
       → Did after given (ask ++ got) reply recorded sent told
-  read_ask {got} so_far reading = let it = reads_move refl reading in record {
+  read_ask {got} so_far reading fits = let it = reads_move refl reading in record {
     only = it.ours so_far.only;
     given_in = it.in_is 3 ∙ append_nothing _ ∙ so_far.given_in;
     ask_in = it.in_is 0 ∙ ap (◌++ got) so_far.ask_in;
@@ -233,11 +237,13 @@ mod _ {before after : List Exchange} {given ask reply recorded sent told : List 
     recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
     sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
     told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+    within = (so_far.within.0, fits, so_far.within.2);
   }
 
   pub read_reply : {got : List ℕ} → Did before given ask reply recorded sent told → Reading 5 before after got
+      → length (reply ++ got) ≤ 262144
       → Did after given ask (reply ++ got) recorded sent told
-  read_reply {got} so_far reading = let it = reads_move refl reading in record {
+  read_reply {got} so_far reading fits = let it = reads_move refl reading in record {
     only = it.ours so_far.only;
     given_in = it.in_is 3 ∙ append_nothing _ ∙ so_far.given_in;
     ask_in = it.in_is 0 ∙ append_nothing _ ∙ so_far.ask_in;
@@ -245,6 +251,7 @@ mod _ {before after : List Exchange} {given ask reply recorded sent told : List 
     recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
     sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
     told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+    within = (so_far.within.0, so_far.within.1, fits);
   }
 
   pub write_record : {now : List ℕ} → Did before given ask reply recorded sent told → Moves 6 before after [] now
@@ -257,6 +264,7 @@ mod _ {before after : List Exchange} {given ask reply recorded sent told : List 
     recorded_out = it.out_is 6 ∙ ap (◌++ now) so_far.recorded_out;
     sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
     told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+    within = so_far.within;
   }
 
   pub write_message : {now : List ℕ} → Did before given ask reply recorded sent told → Moves 4 before after [] now
@@ -269,6 +277,7 @@ mod _ {before after : List Exchange} {given ask reply recorded sent told : List 
     recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
     sent_out = it.out_is 4 ∙ ap (◌++ now) so_far.sent_out;
     told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+    within = so_far.within;
   }
 
   pub write_answer : {now : List ℕ} → Did before given ask reply recorded sent told → Moves 1 before after [] now
@@ -281,6 +290,7 @@ mod _ {before after : List Exchange} {given ask reply recorded sent told : List 
     recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
     sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
     told_out = it.out_is 1 ∙ ap (◌++ now) so_far.told_out;
+    within = so_far.within;
   }
 
 -- ---- The claim after every call
@@ -294,6 +304,8 @@ pub guarded : {calls : List Exchange} {given ask reply recorded sent told : List
     → Guarded calls
 guarded did to_record record_is to_send message_is to_answer answer_is in_order = record {
   nothing_else = did.only;
+  within = (omega only (did.within.0, ap length did.given_in), omega only (did.within.1, ap length did.ask_in),
+      omega only (did.within.2, ap length did.reply_in));
   left_to_record = to_record;
   record_is = ap (◌++ to_record) did.recorded_out ∙ record_is
       ∙ (λ i. entry (sym did.given_in i) (sym did.ask_in i));
@@ -454,12 +466,12 @@ Replied calls given ask reply =
     × Whole 3 65536 calls given × Whole 0 4097 calls ask × Whole 5 262144 calls reply
 
 pub then_given : {after : List Exchange} {given : List ℕ} → ReadsAll 3 65536 [] after given → Given after given
-then_given (reading, whole) = (read_given at_first reading, whole)
+then_given (reading, fits, whole) = (read_given at_first reading fits, whole)
 
 mod _ {before after : List Exchange} {given ask : List ℕ} where
   pub then_ask : Given before given → ReadsAll 0 4097 before after ask → Asked after given ask
-  then_ask (did, whole) (reading, whole_ask) =
-      (read_ask did reading, still_whole (reading_extends reading) whole, whole_ask)
+  then_ask (did, whole) (reading, fits, whole_ask) =
+      (read_ask did reading fits, still_whole (reading_extends reading) whole, whole_ask)
 
   -- All of the bytes were written.
   all_written : {bytes now : List ℕ} → now ++ [] ≡ bytes → now ≡ bytes
@@ -484,12 +496,12 @@ mod _ {before after : List Exchange} {given ask : List ℕ} where
 
   pub then_reply : {reply : List ℕ} → Sent before given ask → ReadsAll 5 262144 before after reply
       → Replied after given ask reply
-  then_reply (did, given_whole, ask_whole) (reading, whole) =
+  then_reply (did, given_whole, ask_whole) (reading, fits, whole) =
       let longer = reading_extends reading in
-      (read_reply did reading, still_whole longer given_whole, still_whole longer ask_whole, whole)
+      (read_reply did reading fits, still_whole longer given_whole, still_whole longer ask_whole, whole)
 
-  pub while_ask : {got : List ℕ} → Given before given → Reading 0 before after got → Guarded after
-  while_ask (did, _) reading = still_reading (read_ask did reading)
+  pub while_ask : {got : List ℕ} → Given before given → Reading 0 before after got × (length got ≤ 4097) → Guarded after
+  while_ask (did, _) (reading, fits) = still_reading (read_ask did reading fits)
 
   pub while_record : {line left : List ℕ} → Asked before given ask → line ≡ entry given ask
       → WritesOn 6 line before after left → Guarded after
@@ -510,9 +522,9 @@ mod _ {before after : List Exchange} {given ask : List ℕ} where
       guarded (write_message did moves) [] (append_nothing _) left (is_all ∙ sym (sends given ask is_allowed))
         _ refl (inr refl)
 
-  pub while_reply : {got : List ℕ} → Sent before given ask → Reading 5 before after got → Guarded after
-  while_reply (did, _, _) reading =
-      guarded (read_reply did reading) [] (append_nothing _) [] (append_nothing _) _ refl (inr refl)
+  pub while_reply : {got : List ℕ} → Sent before given ask → Reading 5 before after got × (length got ≤ 262144) → Guarded after
+  while_reply (did, _, _) (reading, fits) =
+      guarded (read_reply did reading fits) [] (append_nothing _) [] (append_nothing _) _ refl (inr refl)
 
   pub while_answer : {reply line left : List ℕ} → Replied before given ask reply
       → line ≡ answer given ask reply → WritesOn 1 line before after left → Guarded after
@@ -536,5 +548,5 @@ mod _ {before after : List Exchange} {given ask : List ℕ} where
       finished (write_answer did moves) refl refl (all_written is_all ∙ is)
         (still_whole longer given_whole) (still_whole longer ask_whole) (inr (still_whole longer reply_whole))
 
-pub while_given : {after : List Exchange} {got : List ℕ} → Reading 3 [] after got → Guarded after
-while_given reading = still_reading (read_given at_first reading)
+pub while_given : {after : List Exchange} {got : List ℕ} → Reading 3 [] after got × (length got ≤ 65536) → Guarded after
+while_given (reading, fits) = still_reading (read_given at_first reading fits)

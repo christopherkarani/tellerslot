@@ -2,13 +2,14 @@
 
 Let an AI agent use a web API without giving it the key.
 
-You write a short rule, such as "it may refund up to $50.00 of one payment". The agent can ask for anything. Only requests that fit the rule are sent, with your key added on the way, and every request is written to a log before anything happens. The agent never sees the key, and sees only the parts of each reply that you picked.
+You write a short rule, such as "it may refund up to $50.00 of one payment". The agent can ask for anything. Only requests that fit the rule are sent, with your key added on the way. Each is in a log before it leaves. The agent never sees the key, and sees only the parts of each reply that you picked.
 
 The part that decides is written in [Rattle](https://github.com/anthropics/rattle) and comes with a machine-checked proof that it keeps to the rule. The build fails if the proof doesn't check.
 
 ```
-# Support may look at refunds, and refund up to $50.00 of a payment.
+# Look at a refund
 allow GET /v1/refunds/{id}
+# Refund up to $50.00 of a payment. The amount is in cents
 allow POST /v1/refunds payment_intent={id}&amount={1..5000}
 show "status": "succeeded"
 show "amount": {number}
@@ -25,9 +26,9 @@ show "amount": {number}
             └ knows the agent by its Linux user, counts, and starts a new core for each request
 ```
 
-Each box is its own program. The gate and the pipe run as two Linux users of their own, and the agent as a third, so the agent can't read the key, the log or the memory of the others. Nothing goes over the network but the pipe's encrypted connection to the one service you named.
+Each box is its own program. The gate and the pipe run as two Linux users of their own, and the agent as a third, so the agent can't read the key, the log or the memory of the others. Only the pipe uses the network, for an encrypted connection to the one service you named (and to look up its address).
 
-The agent asks through MCP, with one tool for each `allow` line. It could also write to the gate's socket itself, and would get no further that way.
+The agent asks through MCP, with one tool for each `allow` line. It could also write to the gate's socket itself, and would get no further that way: the rule as a whole is the limit, and not the tool. An agent's requests run one at a time.
 
 ## Set it up
 
@@ -63,12 +64,16 @@ sudo dist/install.sh add stripe      # asks for the host, and for the key
 sudo useradd --create-home support
 ```
 
-**5. Write the rule.** Edit `/etc/tellerslot/stripe/support.rule`, and remove the `#` before the example in `/etc/tellerslot/stripe/agents`. Then check it, and start:
+**5. Write the rule.** Edit `/etc/tellerslot/stripe/support.rule`, and remove the `#` before the example in `/etc/tellerslot/stripe/agents`. Then check both, and start:
 
 ```sh
 tellerslot-gate check /etc/tellerslot/stripe/support.rule
+sudo tellerslot-gate check /etc/tellerslot/stripe
 sudo systemctl enable --now tellerslot-pipe@stripe tellerslot-gate@stripe
+systemctl status tellerslot-pipe@stripe tellerslot-gate@stripe
 ```
+
+If one of them isn't running, `sudo journalctl -u tellerslot-gate@stripe -u tellerslot-pipe@stripe` says why.
 
 **6. Connect the agent.** Add this to the MCP settings of an agent that runs as that user:
 
@@ -85,6 +90,13 @@ s = socket.socket(socket.AF_UNIX); s.connect("/run/tellerslot-stripe/gate.sock")
 s.sendall(b"POST /v1/refunds payment_intent=pi_3ABC&amount=5001\n"); print(s.recv(9999).decode())'
 ```
 
+**Later:**
+
+- To install a newer build, run `sudo dist/install.sh` again. It restarts what is running.
+- `sudo dist/install.sh key stripe` changes the key, and `sudo dist/install.sh remove stripe` deletes the key and the settings, and keeps the log.
+- A change to a rule holds from the next request on. After a change to `agents`, restart the gate. After a change to `service`, restart the pipe.
+- For another service, use `add` with another name. All pipes run as the same Linux user.
+
 ## Rules
 
 A rule is a list of `allow` and `show` lines. The comment above an `allow` line is what the agent reads about it.
@@ -100,32 +112,33 @@ A rule is a list of `allow` and `show` lines. The comment above an `allow` line 
 | `show "status": "succeeded"` | Those words, if the reply has them |
 | `show "amount": {number}` | Those words, and the number that follows them |
 
-The agent always gets the three-digit status. [RULE.md](RULE.md) has every detail. Changes to a rule hold from the next request on. A rule file with a mistake lets nothing through.
+The agent always gets the three-digit status. [RULE.md](RULE.md) has every detail. A rule file with a mistake lets nothing through, and the agent is told `not sent`.
 
-Think about what a rule adds up to. "Refund up to $50.00" allows many refunds of $50.00, so set `changes` in the `agents` file to how many requests that change something you can live with in a day. There is no limit on the total amount.
+Think about what a rule adds up to. "Refund up to $50.00" allows many refunds of $50.00, so set `changes` in the `agents` file to how many requests that change something you can live with in a day. A GET counts as one that only reads. There is no limit on the total amount, and the amount is in whatever currency the payment has. After 1,000 refused requests in a day, an agent gets nothing more until midnight UTC.
 
 ## The log
 
-`/var/log/tellerslot/stripe/2026-12-30.log` has two lines for a request:
+`/var/log/tellerslot/stripe/2026-12-30.support-bot.log` has two lines for a request that was let through, and one for a request that was refused:
 
 ```
 95cbf0f06b7df6ab support-bot 2026-12-30T17:20:11Z allowed POST /v1/refunds payment_intent=pi_3ABC&amount=500
 95cbf0f06b7df6ab support-bot 2026-12-30T17:20:12Z done status 200
+4b52c0ef6077d9a6 support-bot 2026-12-30T17:21:40Z refused POST /v1/refunds payment_intent=pi_3ABC&amount=5001
 ```
 
 The first is on disk before anything is sent. If the disk is full, nothing is sent. Look for these:
 
-- `allowed` without a `done` line, or with `could not finish`: the request may or may not have reached the service. Look there before you try again. Tellerslot never sends anything twice by itself.
-- `over the daily limit`: the agent has used up its limit for the day (in UTC).
+- `allowed` with no `done` line, `done could not finish`, or `done no status`: the service may or may not have got the request. Look there before you try again. Tellerslot never sends anything twice by itself.
+- `over-limit`: the agent has used up a limit for the day. Its later requests that day aren't logged, or sent.
 
-The log isn't deleted by itself.
+What went wrong before a request could be sent, such as a mistake in the rule, is in the gate's journal. The log isn't deleted by itself. The day's counts are read from it, so don't move or delete today's file, or rename an agent, unless you want its count to start again.
 
 ## What is proved, and what isn't
 
 **Proved, for the core.** Whatever the agent, the rule file, the service or the operating system's answers are:
 
-- It sends only requests that fit the rule, exactly as the agent wrote them. For the refund rule above there is a [proof about money](core/proofs/Examples.antt): any refund that gets through is of 5,000 cents or less.
-- It writes the whole request to the log before it sends it or answers.
+- It sends only requests that fit the rule, exactly as the agent wrote them. For the refund rule above there is a [proof about the amount](core/proofs/Meaning.antt) (`refund_is_within`): any refund that this line lets through has an amount of 5,000 or less.
+- It writes its whole line to the log before it sends the request or answers. The line has the request in full, unless that has bytes that aren't plain text or is too long.
 - Its answer is exactly what [RULE.md](RULE.md) says, and depends on nothing but the request, the rule and the reply.
 - It opens no files and no connections, and starts no programs.
 
@@ -133,8 +146,8 @@ The statements are in [`core/specs`](core/specs). They are what you have to read
 
 **Not proved:**
 
-- The gate, the pipe and the MCP front. They are about 1,100 lines of Rust. The pipe has the key, so a mistake there could leak it. These parts are tested by running them, and by attacks on them.
-- That the core always ends. The gate stops it after 25 seconds, and then tells the agent only that it could not finish.
+- The gate, the pipe and the MCP front. They are about 1,300 lines of Rust. The pipe has the key, so a mistake there could leak it. These parts are tested by running them, and by [attacks on them](SECURITY.md).
+- How long the core takes, how much memory it uses, or that it always ends. The gate stops it after 25 seconds, and then tells the agent only that it could not finish.
 - The daily limits. The gate counts, not the core.
 - Linux. Whoever is root on the machine can read the key.
 - That your rule is what you want. If the service itself repeats secrets after words that you `show`, digits of them can be seen.
@@ -145,10 +158,10 @@ The statements are in [`core/specs`](core/specs). They are what you have to read
 cd dist && sudo python3 ../check/system.py ./tellerslot-core .    # the whole system, as separate users
 python3 ../check/core.py ./tellerslot-core                        # the core: random requests, kills, failures
 sudo python3 ../check/attack.py ./tellerslot-core .               # tries to guess the key
-python3 ../check/bugs.py                                          # plants bugs in the core: the proof must refuse them
+python3 ../check/bugs.py                                          # plants bugs in the core, which the proof must refuse
 ```
 
-These need `python3`, `strace` and `openssl`.
+These need `python3`, `strace` and `openssl`. `attack.py` can also show that it does find a key where there is a leak: build a second set of programs with `check/leaky-pipe.patch` applied to `gateway`, and give their folder as a third argument.
 
 ## Licence
 

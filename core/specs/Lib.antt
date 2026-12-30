@@ -24,9 +24,14 @@ is_ours call =
     is_transfer "read" 3 call || (is_transfer "read" 0 call || (is_transfer "read" 5 call
       || (is_transfer "write" 6 call || (is_transfer "write" 4 call || is_transfer "write" 1 call))))
 
+-- What it reads of each channel, at most. It acts on nothing beyond that, as it never sees it.
+abbrev pub Within : (given ask reply : List ℕ) → Type 0
+Within given ask reply = (length given ≤ 65536) × (length ask ≤ 4097) × (length reply ≤ 262144)
+
 -- True after every system call, and so also if the core is killed there.
 pub record Guarded (calls : List Exchange) : Type 0 where
   pub nothing_else : all is_ours calls ≡ true
+  pub within : Within (bytes_in 3 calls) (bytes_in 0 calls) (bytes_in 5 calls)
   -- What it has written to the record so far is the start of this request's one line.
   pub left_to_record : List ℕ
   pub record_is : bytes_out 6 calls ++ left_to_record ≡ entry (bytes_in 3 calls) (bytes_in 0 calls)
@@ -104,4 +109,5 @@ ReadFails file before after =
 
 abbrev pub ReadsAll : (file limit : ℕ) (before after : List Exchange) (got : List ℕ) → Type 0
 ReadsAll file limit before after got =
-    Reading file before after got × ((any (is_end file) after ≡ true) ⊎ (limit ≤ length got))
+    Reading file before after got × (length got ≤ limit)
+    × ((any (is_end file) after ≡ true) ⊎ (limit ≤ length got))

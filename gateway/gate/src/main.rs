@@ -4,13 +4,13 @@
 //! answer on only when the core ended well. It counts requests against each agent's daily limits. It never has the key.
 //!
 //! usage: tellerslot-gate FOLDER GATE_SOCKET PIPE_SOCKET LOG_FOLDER CORE
-//!        tellerslot-gate check FILE
+//!        tellerslot-gate check FILE_OR_FOLDER
 //! FOLDER holds `agents` and the rules. This program is not proved. Read it.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,17 +18,20 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tellerslot_rules::read_settings;
+use tellerslot_rules::{Piece, read_settings};
 
 /// How long a core may take, which is longer than the pipe's own limit.
 const TIME: Duration = Duration::from_secs(25);
 const MOST_ANSWER: u64 = 4 << 20;
 /// For each agent. More than this many waiting requests are turned away.
 const MOST_WAITING: usize = 16;
+/// For each agent and day, so that none can fill the disk.
+const MOST_REFUSED: u64 = 1000;
 /// There has to be room for the record before anything is sent.
 const FREE_BYTES: u64 = 1 << 20;
 
 const NOT_FINISHED: &[u8] = b"could not finish\n";
+const NOT_SENT: &[u8] = b"not sent\n";
 const OVER_LIMIT: &[u8] = b"over the daily limit\n";
 const BUSY: &[u8] = b"too many requests at once\n";
 
@@ -36,8 +39,7 @@ struct Agent {
     name: String,
     user: u32,
     rule: PathBuf,
-    /// How many requests a day may change something, and how many may only read. As many may be refused as may
-    /// read, so that an agent can't fill the disk.
+    /// How many requests a day may change something, and how many may only read.
     changes: u64,
     reads: u64,
     waiting: AtomicUsize,
@@ -96,8 +98,9 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
         if user == 0 {
             stop("agents: root can read every key, so it can't be an agent");
         }
-        if user == unsafe { libc::geteuid() } {
-            stop("agents: an agent can't be the gate's own user");
+        let has_key = std::fs::metadata(folder.join("key")).is_ok_and(|it| it.uid() == user);
+        if has_key || user == unsafe { libc::geteuid() } {
+            stop("agents: an agent can't be the user of the gate or of the pipe");
         }
         if agents.iter().any(|it| it.user == user || it.name == name) {
             stop(format!("agents: {name}: each agent needs a name and a user of its own"));
@@ -149,13 +152,16 @@ fn time_text(now: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
-/// One file for each day. Each write goes to its end in one piece, and is on the disk before it returns.
-fn open_log(folder: &Path, day: &str) -> io::Result<File> {
-    let path = folder.join(format!("{day}.log"));
+fn log_path(gate: &Gate, agent: &Agent, day: &str) -> PathBuf {
+    gate.log.join(format!("{day}.{}.log", agent.name))
+}
+
+/// One file for each day and agent, so that only one core at a time writes to it. Each write goes to its end in one piece, and is on the disk before it returns.
+fn open_log(path: &Path) -> io::Result<File> {
     let is_new = !path.exists();
     let file = OpenOptions::new().append(true).read(true).create(true).mode(0o640).custom_flags(libc::O_DSYNC).open(path)?;
     if is_new {
-        File::open(folder)?.sync_all()?;
+        File::open(path.parent().unwrap_or(path))?.sync_all()?;
     }
     let mut room: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut room) } != 0 || room.f_bavail * room.f_frsize < FREE_BYTES {
@@ -171,18 +177,16 @@ fn only_reads(request: &[u8]) -> bool {
 /// How much of today's limits the agent has used, by the log, which still knows it after a restart.
 fn count_today(gate: &Gate, agent: &Agent, day: &str) -> io::Result<Counts> {
     let mut counts = Counts { day: day.into(), ..Counts::default() };
-    let file = match File::open(gate.log.join(format!("{day}.log"))) {
+    let file = match File::open(log_path(gate, agent, day)) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(counts),
         Err(e) => return Err(e),
     };
     for line in BufReader::new(file).split(b'\n') {
         let line = line?;
-        let mut words = line.splitn(5, |&c| c == b' ').skip(1);
-        if words.next() != Some(agent.name.as_bytes()) {
-            continue;
-        }
-        match words.nth(1) {
+        // The id, the agent, the time, and what happened.
+        let mut words = line.splitn(5, |&c| c == b' ').skip(3);
+        match words.next() {
             Some(b"allowed") if only_reads(words.next().unwrap_or(b"")) => counts.reads += 1,
             Some(b"allowed") => counts.changes += 1,
             Some(b"refused" | b"unreadable") => counts.refused += 1,
@@ -284,6 +288,7 @@ fn new_id() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Gives the answer, or an error from before the core was started, when nothing can have been sent.
 fn handle(gate: &Gate, agent: &Agent, request: &[u8]) -> io::Result<Vec<u8>> {
     let mut today = agent.today.lock().map_err(|_| io::ErrorKind::Other)?;
     let time = time_text(SystemTime::now());
@@ -292,10 +297,10 @@ fn handle(gate: &Gate, agent: &Agent, request: &[u8]) -> io::Result<Vec<u8>> {
         *today = count_today(gate, agent, day)?;
     }
     let rule = read_rule(agent)?;
-    let mut log = open_log(&gate.log, day)?;
+    let mut log = open_log(&log_path(gate, agent, day))?;
     let id = new_id()?;
     let is_over = if only_reads(request) { today.reads >= agent.reads } else { today.changes >= agent.changes };
-    if is_over || today.refused >= agent.reads {
+    if is_over || today.refused >= MOST_REFUSED {
         if !today.is_noted {
             log.write_all(format!("{id} {} {time} over-limit\n", agent.name).as_bytes())?;
             today.is_noted = true;
@@ -304,21 +309,27 @@ fn handle(gate: &Gate, agent: &Agent, request: &[u8]) -> io::Result<Vec<u8>> {
     }
     let stamp = format!("{id} {} {time}\n", agent.name);
     let given = unnamed(&[stamp.as_bytes(), &rule])?;
-    let done = run_core(gate, given, unnamed(&[request])?, &log);
+    let request_file = unnamed(&[request])?;
+    let done = run_core(gate, given, request_file, &log);
     let was_refused = matches!(&done, Ok(it) if it == b"refused\n" || it == b"unreadable\n");
     if was_refused {
         today.refused += 1;
     } else {
         // A core that didn't finish may have sent the request, so that counts too.
         *(if only_reads(request) { &mut today.reads } else { &mut today.changes }) += 1;
-        end_line(&mut log)?;
         let outcome = match &done {
             Ok(answer) => String::from_utf8_lossy(answer.split(|&c| c == b'\n').next().unwrap_or(b"")).into_owned(),
             Err(_) => "could not finish".into(),
         };
-        log.write_all(format!("{id} {} {} done {outcome}\n", agent.name, time_text(SystemTime::now())).as_bytes())?;
+        let line = format!("{id} {} {} done {outcome}\n", agent.name, time_text(SystemTime::now()));
+        if let Err(e) = end_line(&mut log).and_then(|()| log.write_all(line.as_bytes())) {
+            eprintln!("tellerslot-gate: {}: can't write to the log: {e}", agent.name);
+        }
     }
-    done
+    Ok(done.unwrap_or_else(|e| {
+        eprintln!("tellerslot-gate: {}: {id}: {e}", agent.name);
+        NOT_FINISHED.into()
+    }))
 }
 
 /// A core that was stopped in the middle of its line leaves it with no end.
@@ -354,20 +365,26 @@ fn serve(gate: &Gate, agent: &Agent, stream: UnixStream) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut request = Vec::new();
     BufReader::new((&stream).take(4097)).read_until(b'\n', &mut request)?;
-    if request == b"rule\n" {
-        return leave(&stream, &read_rule(agent)?);
-    }
-    let answer = handle(gate, agent, &request).unwrap_or_else(|e| {
-        eprintln!("tellerslot-gate: {}: {e}", agent.name);
-        NOT_FINISHED.into()
+    let answer = if request == b"rule\n" { read_rule(agent) } else { handle(gate, agent, &request) };
+    let answer = answer.unwrap_or_else(|e| {
+        eprintln!("tellerslot-gate: {}: nothing was sent: {e}", agent.name);
+        NOT_SENT.into()
     });
     leave(&stream, &answer)
 }
 
 fn check(path: &str) -> ! {
-    let rule = tellerslot_rules::read(&std::fs::read(path).unwrap_or_else(|e| stop(format!("{path}: {e}"))));
+    if Path::new(path).is_dir() {
+        for it in read_agents(Path::new(path)) {
+            println!("{} is user {}, and may use {} for {} changes and {} reads a day", it.name, it.user, it.rule.display(), it.changes, it.reads);
+        }
+        std::process::exit(0)
+    }
+    let rule = tellerslot_rules::read(&read_settings(Path::new(path)).unwrap_or_else(|e| stop(format!("{path}: {e}"))));
     for it in &rule.allows {
-        println!("allows  {}", it.template);
+        let example = it.filled(|hole| if let Piece::UpTo(top) = hole { top.to_string() } else { "abc_123".into() });
+        let about = if it.about.is_empty() { "nothing, as there is no comment above it" } else { &it.about };
+        println!("allows  {}\n        for example: {example}\n        the agent is told: {about}", it.template);
     }
     for it in &rule.shows {
         println!("shows   {it}");
@@ -383,14 +400,15 @@ fn main() {
     let [folder, path, pipe, log, core] = match &args[1..] {
         [what, path] if what == "check" => check(path),
         [folder, path, pipe, log, core] => [folder, path, pipe, log, core].map(PathBuf::from),
-        _ => stop("usage: tellerslot-gate FOLDER GATE_SOCKET PIPE_SOCKET LOG_FOLDER CORE, or tellerslot-gate check FILE"),
+        _ => stop("usage: tellerslot-gate FOLDER GATE_SOCKET PIPE_SOCKET LOG_FOLDER CORE, or tellerslot-gate check FILE_OR_FOLDER"),
     };
     // Nothing of this program's own may have a number that the core's channels need.
     while File::open("/dev/null").unwrap_or_else(|e| stop(e)).into_raw_fd() < 9 {}
     let agents = read_agents(&folder);
     let gate = Arc::new(Gate { agents, pipe, log, core });
-    if let Err(e) = open_log(&gate.log, &time_text(SystemTime::now())[..10]) {
-        stop(format!("{}: {e}", gate.log.display()));
+    for agent in &gate.agents {
+        let path = log_path(&gate, agent, &time_text(SystemTime::now())[..10]);
+        open_log(&path).unwrap_or_else(|e| stop(format!("{}: {e}", path.display())));
     }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).unwrap_or_else(|e| stop(format!("{}: {e}", path.display())));

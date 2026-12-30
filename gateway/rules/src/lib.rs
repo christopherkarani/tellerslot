@@ -21,6 +21,32 @@ pub struct Allow {
     pub pieces: Vec<Piece>,
 }
 
+impl Allow {
+    /// The request with these in its holes.
+    pub fn filled(&self, mut hole: impl FnMut(&Piece) -> String) -> String {
+        self.pieces.iter().map(|it| if let Piece::Text(text) = it { text.clone() } else { hole(it) }).collect()
+    }
+
+    pub fn fits(&self, request: &str) -> bool {
+        let mut rest = request;
+        for piece in &self.pieces {
+            let size = match piece {
+                Piece::Text(text) if rest.starts_with(text) => text.len(),
+                Piece::Text(_) => return false,
+                Piece::Id => rest.bytes().take_while(|c| c.is_ascii_alphanumeric() || b"_-".contains(c)).count(),
+                Piece::UpTo(_) => rest.bytes().take_while(u8::is_ascii_digit).count(),
+            };
+            let (part, left) = rest.split_at(size);
+            let is_number = |top: &u64| !part.starts_with('0') && part.parse().is_ok_and(|it: u64| it <= *top);
+            if size == 0 || matches!(piece, Piece::UpTo(top) if !is_number(top)) {
+                return false;
+            }
+            rest = left;
+        }
+        rest.is_empty()
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Rule {
     pub allows: Vec<Allow>,
@@ -102,6 +128,12 @@ fn allow(template: &str) -> Result<Vec<Piece>, String> {
     if !path.starts_with('/') || path.starts_with("//") {
         return Err("the path has to start with one /".into());
     }
+    if path.contains('#') {
+        return Err("a path can't have a #, as what follows it is never sent".into());
+    }
+    if template.len() > 4095 {
+        return Err("this is longer than any request may be, which is 4096 bytes".into());
+    }
     if let Some(body) = words.next() {
         if body.is_empty() || body.starts_with(' ') {
             return Err("there is a space too many before the body".into());
@@ -110,7 +142,12 @@ fn allow(template: &str) -> Result<Vec<Piece>, String> {
             return Err("a GET has no body".into());
         }
     }
-    pieces(template)
+    let pieces = pieces(template)?;
+    let count = |c| pieces.iter().map(|it| if let Piece::Text(text) = it { text.matches(c).count() } else { 0 }).sum::<usize>();
+    if count('{') != count('}') {
+        return Err("the plain braces don't pair up. Write a plain { as {{, and a plain } as it is".into());
+    }
+    Ok(pieces)
 }
 
 fn show(text: &str) -> Result<(), String> {
@@ -143,7 +180,11 @@ pub fn read(text: &[u8]) -> Rule {
         }
         let line = String::from_utf8_lossy(line);
         if is_comment {
-            about.push(line[1..].trim().to_string());
+            let text = line[1..].trim();
+            // A line that was switched off says nothing about the next one.
+            if !text.starts_with("allow ") && !text.starts_with("show ") {
+                about.push(text.to_string());
+            }
             continue;
         }
         if let Some(template) = line.strip_prefix("allow ") {
@@ -182,7 +223,7 @@ mod tests {
             "allow GET /a", "allow get /a\n", "allow GET a\n", "allow GET //a\n", "allow GET /{ID}\n", "allow GET /{1..0}\n",
             "allow GET /{1..05}\n", "allow GET /{1..1000000000000001}\n", "allow GET /{id\n", "allow GET /{id}-x\n",
             "allow GET /{id}{id}\n", "allow GET /{1..5}0\n", "allow GET /a b\n", "allow GET /a\r\n", "alow GET /a\n", " allow GET /a\n",
-            "show a\n", "show {number}\n", "show \"n\": {id}\n", "show \"n\": {number} x\n",
+            "show a\n", "show {number}\n", "show \"n\": {id}\n", "show \"n\": {number} x\n", "allow GET /a#{id}\n", "allow GET /a/{{id}}\n", "allow POST /a {{\"n\":{1..9}}}\n",
         ] {
             assert_eq!(read(bad.as_bytes()).problems.len(), 1, "{bad:?}");
         }

@@ -337,6 +337,14 @@ fn before_brace(text: &[u8]) -> Vec<u8>
     words
 }
 
+/// Whether a number before this is whole.
+#[total]
+fn ends_there(rest: &[u8]) -> bool
+    ensures { result ≡ specs.ends_there rest.now }
+{
+    if rest.len() == 0 { false } else { !is_in(Kind::IdLetter, rest[0]) }
+}
+
 /// Adds the line that the agent is shown for a `show` line, if there is one.
 #[total]
 fn show(text: &[u8], reply: &[u8], to: &mut Vec<u8>)
@@ -349,10 +357,13 @@ fn show(text: &[u8], reply: &[u8], to: &mut Vec<u8>)
     };
     if words.len() < text.len() {
         let size = run(Kind::Figure, left);
-        if size > 0 && size <= 20 && size < left.len() {
-            append(to, &words);
-            append(to, left.split_at(size).0);
-            to.push(10);
+        if size > 0 && size <= 20 {
+            let (number, rest) = left.split_at(size);
+            if ends_there(rest) {
+                append(to, &words);
+                append(to, number);
+                to.push(10);
+            }
         }
     } else {
         append(to, &words);
@@ -414,7 +425,7 @@ fn answer(given: &[u8], ask: &[u8], reply: &[u8]) -> Vec<u8>
 /// Reads a channel to its end, or up to a limit.
 fn read_all(file: u32, limit: usize) -> Result<Vec<u8>, ()>
     ensures { elim result [ Ok got ↦ length got ≤ limit | Err _ ↦ ⊤ ] }
-    always io { specs.Own (λ calls. (got : List ℕ) × specs.Reading file io.old calls got) io.log }
+    always io { specs.Own (λ calls. (got : List ℕ) × specs.Reading file io.old calls got × (length got ≤ limit)) io.log }
     ensures io {
         elim result [
           | Ok got ↦ specs.ReadsAll file limit io.old io.new got

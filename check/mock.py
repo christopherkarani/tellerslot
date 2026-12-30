@@ -4,6 +4,7 @@
 usage: mock.py FOLDER PORT
 FOLDER gets ca.pem, and `seen`, with one line of JSON for each request that arrived. `key` there holds the right key.
 """
+import contextlib
 import json
 import os
 import ssl
@@ -14,6 +15,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 folder, port = sys.argv[1], int(sys.argv[2])
+
+
+BODY = b'{"amount": 5, "status": "succeeded"}'
+RAW = {
+    "old": b"HTTP/1.0 200 OK\r\n\r\n" + BODY,
+    "noend": b"HTTP/1.1 200 OK\r\n\r\n" + BODY + b"x" * 1100000,
+    "twosizes": b"HTTP/1.1 200 OK\r\nContent-Length: 36\r\nContent-Length: 90\r\n\r\n" + BODY,
+    "twoways": b"HTTP/1.1 200 OK\r\nContent-Length: 36\r\nTransfer-Encoding: chunked\r\n\r\n24\r\n" + BODY + b"\r\n0\r\n\r\n",
+    "short": b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n" + BODY,
+    "part": b"HTTP/1.1 200 OK\r\n\r\n" + b'{"amount": 1e-05, "status": "no"}',
+}
 
 
 def path(name):
@@ -73,6 +85,13 @@ class Service(BaseHTTPRequestHandler):
             self.send_header("Location", "https://elsewhere.test/")
             self.send_header("Content-Length", "0")
             return self.end_headers()
+        if name in RAW:
+            self.close_connection = True
+            with contextlib.suppress(OSError):
+                self.wfile.write(RAW[name])
+                # Says that this is the end, as a connection that was cut off wouldn't.
+                self.connection.unwrap()
+            return
         if name.startswith("status"):
             return self.reply(int(name[6:]), {"error": "asked for"})
         self.reply(200, {"id": name, "amount": 500, "status": "succeeded"})

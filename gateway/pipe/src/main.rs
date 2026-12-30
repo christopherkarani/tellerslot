@@ -191,7 +191,13 @@ fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
         let mut parsed = httparse::Response::new(&mut headers);
         parsed.parse(&head).map_err(|_| bad())?;
         let code = parsed.code.ok_or_else(bad)?;
+        let is_old = parsed.version == Some(0);
         let value_of = |name: &str| parsed.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value);
+        // With two of these, it isn't clear where the body ends.
+        let sizes = parsed.headers.iter().filter(|h| ["transfer-encoding", "content-length"].iter().any(|it| h.name.eq_ignore_ascii_case(it)));
+        if sizes.count() > 1 {
+            return Err(bad());
+        }
         let ends = if code == 204 || code == 304 {
             Ends::After(0)
         } else if let Some(how) = value_of("transfer-encoding") {
@@ -207,6 +213,10 @@ fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
         if (100..200).contains(&code) {
             continue;
         }
+        // The core reads the status of HTTP/1.1 only, and to the agent both mean the same.
+        if is_old {
+            head[..8].copy_from_slice(b"HTTP/1.1");
+        }
         match ends {
             Ends::After(size) => {
                 let start = head.len();
@@ -217,6 +227,9 @@ fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
             }
             Ends::WithTheConnection => {
                 from.read_to_end(&mut head)?;
+                if from.get_ref().limit() == 0 {
+                    return Err(bad());
+                }
             }
             Ends::InChunks => loop {
                 let mut line = String::new();

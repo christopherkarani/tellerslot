@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Plants one mistake at a time in a copy of the core, and sees whether the proof checker refuses it.
+All have to be refused but the last, which is a known gap.
 
 A refusal alone could mean only that a proof no longer lines up with the code. That each of these is wrong by the
 contract itself is shown by the runs in core/proofs/Examples.antt, which mention no program.
@@ -41,6 +42,7 @@ BUGS = [
     ("takes any line as one that allows", 'strip(b"allow ", line)', 'strip(b"a", line)', False),
     ("records a refused request as allowed", '{ b" allowed " } else { b" refused " }', '{ b" allowed " } else { b" allowed " }', False),
     ("doesn't read the request to its end", "ASK_LIMIT: usize = 4097", "ASK_LIMIT: usize = 100", False),
+    ("reads more of the reply than it may", "REPLY_LIMIT: usize = 262144", "REPLY_LIMIT: usize = 1048576", False),
     # A known gap: the language can't prove that a program with input and output ends. The launcher's time limit covers it.
     ("never ends after a right guess", TELLS, "    if reply.len() == 7 { loop {} }\n" + TELLS, True),
 ]

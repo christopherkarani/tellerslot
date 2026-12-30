@@ -184,15 +184,21 @@ abbrev pub before_brace : List ℕ → List ℕ
 before_brace [] = []
 before_brace (c ∷ rest) = cond (eqb c 123) [] (c ∷ before_brace rest)
 
+-- A number is whole if something comes after it that isn't a letter. At the very end of the reply it may
+-- have been cut short, and in 1e-05 the first digit isn't the number.
+abbrev pub ends_there : (rest : List ℕ) → Bool
+ends_there [] = false
+ends_there (c ∷ _) = cond (is_in IdLetter c) false true
+
 -- A `show` line repeats its own words if the reply has them. If it has a brace, it repeats the words before
--- the brace and the number that follows them in the reply. That has at most 20 characters, and something has
--- to come after it, since a number at the very end may have been cut short.
+-- the brace and the number that follows them in the reply, if that is whole and has at most 20 characters.
 abbrev pub shown_words : (words : List ℕ) (is_number : Bool) → Option (List ℕ) → List ℕ
 shown_words _ _ None = []
 shown_words words false (Some _) = words ++ [ 10 ]
 shown_words words true (Some left) =
     let size = run Figure left in
-    cond (eqb size 0 || (ltb 20 size || eqb size (length left))) [] (words ++ (take size left ++ [ 10 ]))
+    cond (eqb size 0 || ltb 20 size) []
+      (cond (ends_there (drop size left)) (words ++ (take size left ++ [ 10 ])) [])
 
 abbrev pub shown_by : Option (List ℕ) → (reply : List ℕ) → List ℕ
 shown_by None _ = []

@@ -5,8 +5,9 @@ This page says exactly what the core does with one request. The contract in [`co
 ## An example
 
 ```
-# Support may look at payments, and refund up to $50.00 of one at a time.
+# Look at a refund
 allow GET /v1/refunds/{id}
+# Refund up to $50.00 of a payment. The amount is in cents
 allow POST /v1/refunds payment_intent={id}&amount={1..5000}
 show "status": "succeeded"
 show "amount": {number}
@@ -35,7 +36,7 @@ The core handles one request and ends. All of its input and output is bytes.
 | 5 | in | The service's reply, from the pipe. It reads at most 262,144 bytes. |
 | 6 | out | The record |
 
-It reads channel 3 to its end or that limit, and then channel 0 in the same way. What lies beyond a limit is as if it weren't there. It writes its line to the record. If the request is allowed, it writes the message to channel 4 and reads channel 5 to its end or that limit. Last, it writes the answer. Its exit status is 0. If a system call fails, or a write takes nothing, it stops at once with status 1. A write that takes only some of the bytes is no failure, and it writes the rest. A core that stops early may leave part of its line in the record, or a line that says `allowed` for a request that was never sent. It never sends anything before its whole line is in the record.
+It reads channel 3 to its end or that limit, and then channel 0 in the same way. What lies beyond a limit is as if it weren't there. It writes its line to the record. If the request is allowed, it writes the message to channel 4 and reads channel 5 to its end or that limit. Last, it writes the answer. Its exit status is 0. If a system call fails, or a write takes nothing, it stops at once with status 1. A write that takes only some of the bytes is no failure, and it writes the rest. A core that stops early may leave part of its line in the record, or a line that says `allowed` for a request that was never sent. It never sends anything before its whole line is in the record. (That it goes no further after a failure is tested, and not part of the contract. The contract says that status 1 only ever follows a failure.)
 
 ## Lines
 
@@ -98,13 +99,16 @@ A **`show` line** has text after `show `, which may be empty. Its words are what
 
 - If the reply doesn't have those words, the line gives nothing.
 - If the text has no `{`, the line gives its words and a newline.
-- If the text has a `{`, the core looks at what comes after the first place where the reply has the words, and at no later place. It takes as many bytes as it can that are a digit, a full stop or a minus sign. If that is from 1 to 20 bytes, and at least one more byte of the reply follows them, the line gives its words, those bytes and a newline. Otherwise it gives nothing. By convention the text ends in `{number}`.
+- If the text has a `{`, the core looks at what comes after the first place where the reply has the words, and at no later place. It takes as many bytes as it can that are a digit, a full stop or a minus sign. If that is from 1 to 20 bytes, and the reply goes on after them with a byte that isn't in `A-Z a-z _`, the line gives its words, those bytes and a newline. Otherwise it gives nothing, as the number may be cut short, or be written like `1e-05`. By convention the text ends in `{number}`.
 
 A `{{` has no special meaning in a `show` line, so its words can't hold a `{`. Words that are empty are found at the start of every reply. Every `show` line applies to every allowed request, whichever line allowed it.
 
 ## What this means for a rule's author
 
-- What the agent sees of a reply is a three-digit status, whether the reply has words that you wrote yourself, and the digits, full stops and minus signs that follow such words. It learns nothing else of it from the core.
+- What the agent is told of a reply is a three-digit status, whether the reply has words that you wrote yourself, and the digits, full stops and minus signs that follow such words. The proof doesn't cover how long the core takes, or how much memory.
+- Words have to match to the letter. `show "amount": {number}` finds nothing in `"amount":500`, which has no space. Of `"12,500.00"` it shows `12`. Try it on a real reply first.
+- `{id}` also fits words that mean something to the service, such as `all` or `search`. If `DELETE /v1/drafts/all` empties the folder, then `allow DELETE /v1/drafts/{id}` allows that.
+- An `{id}` has no full stops, slashes or `@`, so there is no hole for an email address or for an amount like `5.05`.
 - `show` looks at the whole reply, with its headers. Words that are too short may match in the wrong place.
 - A rule says nothing of how often. The launcher has a limit for that, which isn't part of the proof.
-- `tellerslot-gate check FILE` explains a rule, and points out lines that do nothing or can't fit.
+- `tellerslot-gate check FILE` explains a rule with an example of each line, and points out mistakes. It is stricter than the core: it also refuses paths with a `#`, and plain braces that don't pair up.
