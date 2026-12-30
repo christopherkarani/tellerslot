@@ -4,23 +4,27 @@
 //! asks the gate for the agent's rule, and offers one tool for each `allow` line.
 //!
 //! usage: tellerslot-mcp SOCKET
+//! It drops the calls that still wait when its input ends.
 
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Read, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 use tellerslot_rules::{Allow, Piece};
 
 /// The versions of the protocol that work the same way for what is used here.
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+const NOT_KNOWN: &str = "It isn't known whether the service got this request. Check before you send it again.";
+
 fn ask(socket: &str, line: &str) -> Result<String, String> {
-    let gate = |e: std::io::Error| format!("can't reach the gate at {socket}: {e}");
-    let mut stream = UnixStream::connect(socket).map_err(gate)?;
-    stream.set_read_timeout(Some(Duration::from_secs(600))).map_err(gate)?;
-    stream.write_all(line.as_bytes()).map_err(gate)?;
+    let mut stream = UnixStream::connect(socket).map_err(|e| format!("Nothing was sent, as the gate can't be reached at {socket}: {e}"))?;
+    let later = |e: std::io::Error| format!("The gate gave no answer: {e}. {NOT_KNOWN}");
+    stream.set_read_timeout(Some(Duration::from_secs(600))).map_err(later)?;
+    stream.write_all(line.as_bytes()).map_err(later)?;
     let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).map_err(gate)?;
+    stream.read_to_end(&mut answer).map_err(later)?;
     Ok(String::from_utf8_lossy(&answer).into_owned())
 }
 
@@ -53,7 +57,7 @@ fn tools(rule: &[u8]) -> Vec<Tool> {
             match piece {
                 Piece::Text(text) => before = text,
                 _ => {
-                    let part = before.trim_end_matches('/').rsplit(['/', '&', '?', ',', ' ']).next().unwrap_or("");
+                    let part = before.trim_end_matches(['/', ' ', ':', '"']).rsplit(['/', '&', '?', ',', ' ']).next().unwrap_or("");
                     let word = words_of(part).first().copied().unwrap_or("value");
                     let one = word.strip_suffix('s').filter(|it| before.ends_with('/') && it.len() > 2 && !it.ends_with(['s', 'e', 'u']));
                     let one = one.or_else(|| word.strip_suffix("es").filter(|it| before.ends_with('/') && it.ends_with(['s', 'x', 'h'])));
@@ -131,11 +135,11 @@ fn explain(answer: &str) -> (String, bool) {
         "too many requests at once" => "Nothing was sent. Try again after the others are done.",
         "not sent" => "Nothing was sent. The gate has a problem, such as a mistake in its rule. A person has to look at its journal.",
         "you are not an agent here" => "This Linux user isn't in the gate's list of agents.",
-        "could not finish" => "It isn't known whether the service got this request. Check before you send it again.",
+        "could not finish" => NOT_KNOWN,
         "no status" => "The service gave no reply that could be read. It isn't known whether it got this request. Check before you send it again.",
-        "" => "The gate closed the connection.",
+        "" => return (format!("The gate closed the connection. {NOT_KNOWN}"), true),
         line => {
-            let is_good = line.starts_with("status 2") || line.starts_with("status 3");
+            let is_good = line.starts_with("status 2");
             return (answer.trim_end().into(), !is_good);
         }
     };
@@ -146,7 +150,10 @@ fn explain(answer: &str) -> (String, bool) {
 fn tools_now(socket: &str) -> Result<Vec<Tool>, (i64, String)> {
     let rule = ask(socket, "rule\n").map_err(|e| (-32603, e))?;
     // Any other answer of the gate, such as `not sent`, is no rule.
-    if rule.is_empty() || !tellerslot_rules::read(rule.as_bytes()).problems.is_empty() {
+    if rule.is_empty() {
+        return Err((-32603, "The gate gave no rule. Either its file is empty, or the gate has stopped.".into()));
+    }
+    if !tellerslot_rules::read(rule.as_bytes()).problems.is_empty() {
         return Err((-32603, explain(&rule).0));
     }
     Ok(tools(rule.as_bytes()))
@@ -161,7 +168,7 @@ fn respond(socket: &str, listed: &mut Vec<(String, String)>, message: &Value) ->
             let version = VERSIONS.iter().find(|it| **it == wanted).unwrap_or(&VERSIONS[0]);
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {"listChanged": true}},
                 "serverInfo": {"name": "tellerslot", "version": env!("CARGO_PKG_VERSION")},
             }))
         }
@@ -176,6 +183,7 @@ fn respond(socket: &str, listed: &mut Vec<(String, String)>, message: &Value) ->
             let name = params["name"].as_str().unwrap_or("");
             let tool = all.iter().find(|it| it.name == name).ok_or((-32602, format!("there is no tool {name}")))?;
             if listed.iter().any(|(name, template)| *name == tool.name && *template != tool.allow.template) {
+                say(&json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}));
                 return Err((-32602, format!("the rule has changed, and {name} is another tool now. Nothing was sent. List the tools again")));
             }
             let (text, is_error) = call(socket, &all, tool, &params["arguments"]).map_or_else(|e| (e, true), |it| explain(&it));
@@ -185,13 +193,59 @@ fn respond(socket: &str, listed: &mut Vec<(String, String)>, message: &Value) ->
     }
 }
 
+/// What the reader has seen while the worker was busy.
+#[derive(Default)]
+struct Seen {
+    cancelled: Vec<Value>,
+    has_ended: bool,
+}
+
+struct Front {
+    socket: String,
+    listed: Vec<(String, String)>,
+}
+
+static SEEN: Mutex<Seen> = Mutex::new(Seen { cancelled: Vec::new(), has_ended: false });
+
+/// Whether nobody waits for this call any more. The client may well make it again, so it must not be sent.
+fn is_dropped(id: &Value) -> bool {
+    SEEN.lock().is_ok_and(|seen| seen.has_ended || seen.cancelled.contains(id))
+}
+
+fn say(reply: &Value) {
+    let mut out = std::io::stdout().lock();
+    if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
 /// A notification gets no reply.
-fn reply_to(socket: &str, listed: &mut Vec<(String, String)>, message: &Value) -> Option<Value> {
+fn reply_to(front: &mut Front, message: &Value) -> Option<Value> {
     let id = message.get("id")?;
-    Some(match respond(socket, listed, message) {
+    if message["method"] == "tools/call" && is_dropped(id) {
+        return None;
+    }
+    Some(match respond(&front.socket, &mut front.listed, message) {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err((code, text)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}}),
     })
+}
+
+/// Answers one at a time, in order.
+fn work(mut front: Front, messages: mpsc::Receiver<Value>) {
+    for message in messages {
+        let reply = match message {
+            // Older versions of the protocol may send several at once.
+            Value::Array(all) => {
+                let replies: Vec<Value> = all.iter().filter_map(|it| reply_to(&mut front, it)).collect();
+                (!replies.is_empty()).then_some(Value::Array(replies))
+            }
+            message => reply_to(&mut front, &message),
+        };
+        if let Some(reply) = reply {
+            say(&reply);
+        }
+    }
 }
 
 fn main() {
@@ -200,27 +254,35 @@ fn main() {
         eprintln!("usage: tellerslot-mcp SOCKET");
         std::process::exit(2)
     };
-    let mut out = std::io::stdout();
-    let mut listed = Vec::new();
+    let (sender, messages) = mpsc::channel();
+    let front = Front { socket: socket.clone(), listed: Vec::new() };
+    let worker = std::thread::spawn(move || work(front, messages));
     for line in std::io::stdin().lock().split(b'\n') {
-        let Ok(line) = line else { return };
+        let Ok(line) = line else { break };
         let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Err(_) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "this is not JSON"}})),
-            // Older versions of the protocol may send several at once.
-            Ok(Value::Array(all)) => {
-                let replies: Vec<Value> = all.iter().filter_map(|it| reply_to(socket, &mut listed, it)).collect();
-                (!replies.is_empty()).then_some(Value::Array(replies))
-            }
-            Ok(message) => reply_to(socket, &mut listed, &message),
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            say(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "this is not JSON"}}));
+            continue;
         };
-        if reply.is_some_and(|it| writeln!(out, "{it}").and_then(|()| out.flush()).is_err()) {
-            return;
+        // These two can't wait until a slow call is done.
+        if message["method"] == "ping" && message.get("id").is_some() {
+            say(&json!({"jsonrpc": "2.0", "id": message["id"], "result": {}}));
+        } else if message["method"] == "notifications/cancelled" {
+            if let Ok(mut seen) = SEEN.lock() {
+                seen.cancelled.push(message["params"]["requestId"].clone());
+            }
+        } else if sender.send(message).is_err() {
+            break;
         }
     }
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.has_ended = true;
+    }
+    drop(sender);
+    let _ = worker.join();
 }
 
 #[cfg(test)]
@@ -233,6 +295,7 @@ mod tests {
             ("POST /v1/refunds payment_intent={id}&amount={1..5}", "payment_intent amount"), ("GET /v1/refunds/{id}", "refund"),
             ("GET /a?customer_id=eq.{id}&id=eq.{id}", "customer_id id"), ("GET /addresses/{id}/boxes/{id}", "address box"),
             ("POST /a {{\"n\":{1..5},\"to\":\"{id}\"}", "n to"), ("GET /s/{id}/status/{id}/s/{id}", "s status s_2"), ("GET /invoices/{id}", "invoices"),
+            ("POST /a {{\"to\": \"{id}\", \"n\": {1..5}}", "to n"),
         ] {
             assert_eq!(tools(format!("allow {line}\n").as_bytes())[0].names.join(" "), names, "{line}");
         }

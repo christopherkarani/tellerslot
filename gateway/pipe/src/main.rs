@@ -176,6 +176,12 @@ enum Ends {
     WithTheConnection,
 }
 
+/// A number with nothing but digits in it.
+fn number(text: &[u8], base: u32) -> Option<usize> {
+    let text = std::str::from_utf8(text).ok()?.trim();
+    if text.starts_with('+') { None } else { usize::from_str_radix(text, base).ok() }
+}
+
 /// Reads one reply, and gives its head and body as if the body had been sent in one piece.
 fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
     let bad = || io::Error::from(io::ErrorKind::InvalidData);
@@ -183,7 +189,7 @@ fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
     loop {
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
-            if from.read_until(b'\n', &mut head)? == 0 {
+            if from.read_until(b'\n', &mut head)? == 0 || !head.ends_with(b"\r\n") || !head.starts_with(b"HTTP/1.") {
                 return Err(bad());
             }
         }
@@ -206,7 +212,7 @@ fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
             }
             Ends::InChunks
         } else if let Some(size) = value_of("content-length") {
-            Ends::After(std::str::from_utf8(size).ok().and_then(|it| it.trim().parse().ok()).ok_or_else(bad)?)
+            Ends::After(number(size, 10).ok_or_else(bad)?)
         } else {
             Ends::WithTheConnection
         };
@@ -234,8 +240,15 @@ fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
             Ends::InChunks => loop {
                 let mut line = String::new();
                 from.read_line(&mut line)?;
-                let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| bad())?;
+                let size = line.strip_suffix("\r\n").and_then(|it| number(it.split(';').next()?.as_bytes(), 16)).ok_or_else(bad)?;
                 if size == 0 {
+                    // More headers may follow, and then an empty line.
+                    while line != "\r\n" {
+                        line.clear();
+                        if from.read_line(&mut line)? == 0 {
+                            return Err(bad());
+                        }
+                    }
                     break;
                 }
                 let start = head.len();
@@ -311,10 +324,13 @@ fn main() {
             OPEN.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
-        std::thread::spawn(move || {
+        let started = std::thread::Builder::new().spawn(move || {
             let _ = serve(service, core);
             OPEN.fetch_sub(1, Ordering::SeqCst);
         });
+        if started.is_err() {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -338,6 +354,13 @@ mod tests {
         assert_eq!(by("Transfer-Encoding: gzip\r\n", "abc"), None);
         assert_eq!(by("Content-Length: x\r\n", "abc"), None);
         assert_eq!(reply("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n").unwrap(), "HTTP/1.1 204 No Content\r\n\r\n");
+        for cut in ["10\r\n0123456789abcdef\r\n0", "0\r\n", "0\r\nX: y\r\n", "+3\r\nabc\r\n0\r\n\r\n"] {
+            assert_eq!(by("Transfer-Encoding: chunked\r\n", cut), None, "{cut:?}");
+        }
+        assert_eq!(by("Transfer-Encoding: chunked\r\n", "3\r\nabc\r\n0\r\nX: y\r\n\r\n").unwrap(), "abc");
+        assert_eq!(by("Content-Length: +3\r\n", "abc"), None);
+        assert_eq!(reply("\r\nHTTP/1.0 200 OK\r\n\r\nabc"), None);
+        assert_eq!(reply("HTTP/1.1 200 OK\nA: b\n\nabc\r\n\r\n"), None);
         assert_eq!(reply("nonsense"), None);
         assert_eq!(reply(""), None);
     }

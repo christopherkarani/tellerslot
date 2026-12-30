@@ -87,7 +87,7 @@ StoppedBy calls =
     (earlier : List Exchange) × (last : Exchange)
     × (earlier ++ [ last ] ≡ calls) × (has_failed last ≡ true)
 
--- There is no third way to end.
+-- There is no third way to end by itself. Linux can stop it at any time, as when it runs out of memory.
 abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
 Exits status calls = ((status ≡ 0) × Finished calls) ⊎ ((status ≡ 1) × StoppedBy calls)
 

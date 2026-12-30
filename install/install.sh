@@ -56,17 +56,20 @@ ask_key() {
 
 add() {
     name=$1
+    id tellerslot-pipe >/dev/null 2>&1 || { echo "run $0 by itself first" >&2; exit 1; }
     case $name in "" | *[!a-z0-9]*) echo "a service's name has only a-z and 0-9" >&2; exit 1 ;; esac
     folder=/etc/tellerslot/$name
     [ ! -e "$folder" ] || { echo "$folder is there already. Edit it, or remove it first" >&2; exit 1; }
     printf 'Host of the service, such as api.stripe.com: '
     read -r host
+    case $host in "" | *[!a-zA-Z0-9.-]*) echo "a host has only letters, digits, full stops and dashes, with no https:// before it" >&2; exit 1 ;; esac
     ask_key "$folder"
     cat > "$folder/service" <<END
 # Where requests go. The key is in the file next to this one.
 host $host
 # More headers for each request. {key} stands for the key. Without a line that has it, the key is sent
-# as "Authorization: Bearer {key}". Agents can't read this file. Restart tellerslot-pipe@$name after a change.
+# as "Authorization: Bearer {key}". For a service that wants it elsewhere, write: header x-api-key: {key}
+# Agents can't read this file. Restart tellerslot-pipe@$name after a change.
 #header Stripe-Version: 2026-11-30
 END
     chown root:tellerslot-pipe "$folder/service"
@@ -110,7 +113,8 @@ change_key() {
 
 remove() {
     name=$1
-    known "$name"
+    folder=/etc/tellerslot/$name
+    [ -n "$name" ] && [ -d "$folder" ] || { echo "there is no service $name" >&2; exit 1; }
     systemctl disable --now "tellerslot-gate@$name" "tellerslot-pipe@$name"
     rm -r "$folder"
     echo "Removed. The log is still in /var/log/tellerslot/$name"

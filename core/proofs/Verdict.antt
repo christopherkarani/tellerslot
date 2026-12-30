@@ -42,11 +42,12 @@ nothing_before (_ ∷ _) _ is = absurd (cc only is)
 
 -- At every moment of every run: if a single byte has gone to the pipe, a line of the rule describes the
 -- whole request, and the whole line is already in the record.
-pub nothing_leaves_unless_allowed : (calls : List Exchange) → Guarded calls → bytes_out 4 calls ≢ []
-    → IsAllowedBy (rule (bytes_in 3 calls)) (bytes_in 0 calls)
+pub nothing_leaves_unless_allowed : (calls : List Exchange) → (claim : Guarded calls) → bytes_out 4 calls ≢ []
+    → IsAllowedBy (rule (bytes_in 3 calls)) (bytes_in 0 calls) × (claim.left_to_record ≡ [])
 nothing_leaves_unless_allowed calls claim something =
-    sent_only_if_allowed (bytes_in 3 calls) (bytes_in 0 calls)
-      λ no_message. something (nothing_before (bytes_out 4 calls) claim.left_to_send (claim.message_is ∙ no_message))
+    (sent_only_if_allowed (bytes_in 3 calls) (bytes_in 0 calls)
+      λ no_message. something (nothing_before (bytes_out 4 calls) claim.left_to_send (claim.message_is ∙ no_message)),
+     elim claim.recorded_first [ inl none ↦ absurd (something none.0) | inr whole ↦ whole ])
 
 both : (a : Bool) {b : Bool} → a && b ≡ true → (a ≡ true) × (b ≡ true)
 both true holds = (refl, holds)

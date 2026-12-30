@@ -216,7 +216,9 @@ def tools(system):
         it.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i[0], "method": method, "params": params or {}}) + "\n")
         it.stdin.flush()
         reply = json.loads(it.stdout.readline())
-        assert reply["id"] == i[0]
+        assert reply.get("id", i[0]) == i[0]
+        if "method" in reply:
+            return reply
         return reply.get("result", reply.get("error"))
 
     same(call("initialize", {"protocolVersion": "2025-06-18"})["protocolVersion"], "2025-06-18", "MCP: it greets")
@@ -245,7 +247,7 @@ def tools(system):
     call("tools/list")
     true("don't fit this tool" in ask("post_v1_orders", order="o1/refund")["content"][0]["text"], "MCP: a tool can't do what another one is for")
     system.write("etc/support.rule", "allow POST /v1/plan end=false\n")
-    true("the rule has changed" in ask("post_v1_plan")["message"], "MCP: a tool that means something else now isn't used")
+    true("list_changed" in ask("post_v1_plan")["method"] and "the rule has changed" in json.loads(it.stdout.readline())["error"]["message"], "MCP: a tool that means something else now isn't used")
     system.write("etc/support.rule", "allow GET {ID}\n")
     true("not sent" in call("tools/list")["message"], "MCP: a rule with a mistake is an error, and not a rule with no tools")
     same(len(system.seen()), count, "MCP: none of those was sent")
@@ -254,10 +256,29 @@ def tools(system):
     it.stdin.flush()
     same([one["id"] for one in json.loads(it.stdout.readline())], ["a", "b"], "MCP: several calls in one line")
     same(json.loads(it.stdout.readline())["error"]["code"], -32700, "MCP: a line that isn't text")
+    def send(message):
+        it.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        it.stdin.flush()
+    use = lambda i, name, **fields: send({"id": i, "method": "tools/call", "params": {"name": name, "arguments": fields}})
+    use("slow", "delete_v1_things", thing="hold")
+    time.sleep(0.5)
+    use("dropped", "post_v1_refunds", payment_intent="pi_dropped", amount=1)
+    use("kept", "post_v1_refunds", payment_intent="pi_kept", amount=1)
+    send({"method": "notifications/cancelled", "params": {"requestId": "dropped"}})
+    send({"id": "ping", "method": "ping"})
+    same([json.loads(it.stdout.readline())["id"] for _ in range(3)], ["ping", "slow", "kept"], "MCP: a ping is answered during a slow call, and a cancelled call isn't made")
+    true("pi_dropped" not in system.log() and "pi_kept" in system.log(), "MCP: the log shows it too")
+    use("stopped", "delete_v1_things", thing="hold")
+    time.sleep(0.5)
+    system.gate.kill(), system.gate.wait(), system.start_gate()
+    true("isn't known whether" in json.loads(it.stdout.readline())["result"]["content"][0]["text"], "MCP: a gate that stops in the middle of a request")
     same(call("tools/call", {"name": "no"})["code"], -32602, "MCP: an unknown tool")
     same(call("no/such")["code"], -32601, "MCP: an unknown method")
+    use("last", "delete_v1_things", thing="hold")
+    time.sleep(0.5)
+    use("late", "post_v1_refunds", payment_intent="pi_late", amount=1)
     it.stdin.close()
-    same(it.wait(5), 0, "MCP: it ends with its input")
+    same((it.wait(9), "pi_late" in system.log()), (0, False), "MCP: it ends with its input, and drops what still waited")
 
 
 def trouble(system):
@@ -286,12 +307,13 @@ def trouble(system):
     gate = lambda: subprocess.Popen(user(GATE, PIPE) + [system.at("tellerslot-gate"), system.at("etc"), system.at("gate/x.sock"), "x", system.at("log"), "x"], stderr=subprocess.PIPE)
     good = open(system.at("etc/support.rule")).read()
     system.write("etc/support.rule", "allow GET /{ID}\n")
-    bad("the gate refuses a rule with a mistake", gate, "line 1", lambda: None)
-    same(system.ask(REFUND % 5), "not sent\n", "and a running gate stops using a rule once it has a mistake")
+    system.gate.kill(), system.gate.wait(), system.start_gate()
+    same(system.ask("GET /v1/x\n", OTHER), "refused\n", "a mistake in one agent's rule doesn't stop the others")
+    same(system.ask(REFUND % 5), "not sent\n", "but a rule with a mistake lets nothing through")
     system.write("etc/support.rule", good.replace("5000", "10"))
     same(system.ask(REFUND % 11), "refused\n", "a changed rule holds from the next request on")
     system.write("etc/support.rule", good)
-    for name, start in (("support.rule", gate), ("agents", gate), ("service", pipe), ("ca.pem", pipe)):
+    for name, start in (("agents", gate), ("service", pipe), ("ca.pem", pipe)):
         os.chmod(system.at("etc/" + name), 0o666)
         bad(f"others may not be able to change {name}", start, "others can change", lambda: os.chmod(system.at("etc/" + name), 0o644))
     os.chown(system.at("etc/support.rule"), AGENT, AGENT)

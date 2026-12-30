@@ -75,6 +75,8 @@ systemctl status tellerslot-pipe@stripe tellerslot-gate@stripe
 
 If one of them isn't running, `sudo journalctl -u tellerslot-gate@stripe -u tellerslot-pipe@stripe` says why.
 
+The `service` file says where requests go. It has notes on how to add headers, and on services that want their key in another header. Two more lines are for tests, or a service on your own network: `address 10.0.0.5:8443` connects there and still checks the certificate for `host`, and `ca /etc/tellerslot/stripe/ca.pem` trusts that certificate file and no other.
+
 **6. Connect the agent.** Add this to the MCP settings of an agent that runs as that user:
 
 ```json
@@ -94,7 +96,7 @@ s.sendall(b"POST /v1/refunds payment_intent=pi_3ABC&amount=5001\n"); print(s.rec
 
 - To install a newer build, run `sudo dist/install.sh` again. It restarts what is running.
 - `sudo dist/install.sh key stripe` changes the key, and `sudo dist/install.sh remove stripe` deletes the key and the settings, and keeps the log.
-- A change to a rule holds from the next request on. After a change to `agents`, restart the gate. After a change to `service`, restart the pipe.
+- A change to a rule holds from the next request on. An agent that is connected may have to list its tools again. After a change to `agents`, restart the gate. After a change to `service`, restart the pipe.
 - For another service, use `add` with another name. All pipes run as the same Linux user.
 
 ## Rules
@@ -112,7 +114,7 @@ A rule is a list of `allow` and `show` lines. The comment above an `allow` line 
 | `show "status": "succeeded"` | Those words, if the reply has them |
 | `show "amount": {number}` | Those words, and the number that follows them |
 
-The agent always gets the three-digit status. [RULE.md](RULE.md) has every detail. A rule file with a mistake lets nothing through, and the agent is told `not sent`.
+The agent also gets the three-digit status. Agents can read all rule files, with their comments, so keep secrets out of them. [RULE.md](RULE.md) has every detail. A rule file with a mistake lets nothing through, and the agent is told `not sent`.
 
 Think about what a rule adds up to. "Refund up to $50.00" allows many refunds of $50.00, so set `changes` in the `agents` file to how many requests that change something you can live with in a day. A GET counts as one that only reads. There is no limit on the total amount, and the amount is in whatever currency the payment has. After 1,000 refused requests in a day, an agent gets nothing more until midnight UTC.
 
@@ -138,11 +140,11 @@ What went wrong before a request could be sent, such as a mistake in the rule, i
 **Proved, for the core.** Whatever the agent, the rule file, the service or the operating system's answers are:
 
 - It sends only requests that fit the rule, exactly as the agent wrote them. For the refund rule above there is a [proof about the amount](core/proofs/Meaning.antt) (`refund_is_within`): any refund that this line lets through has an amount of 5,000 or less.
-- It writes its whole line to the log before it sends the request or answers. The line has the request in full, unless that has bytes that aren't plain text or is too long.
+- It writes its whole line to the log before it sends the request or answers. The line has the request in full, unless it is `unreadable`: too long, or not one line of plain text with a newline at its end.
 - Its answer is exactly what [RULE.md](RULE.md) says, and depends on nothing but the request, the rule and the reply.
 - It opens no files and no connections, and starts no programs.
 
-The statements are in [`core/specs`](core/specs). They are what you have to read and trust, along with Rattle itself.
+The statements are in [`core/specs`](core/specs). What ties them to the program are the two clauses above `main` in [`core/src/main.rt`](core/src/main.rt) and [`core/proofs/Guarantee.antt`](core/proofs/Guarantee.antt). Those are what you have to read and trust, along with Rattle itself.
 
 **Not proved:**
 

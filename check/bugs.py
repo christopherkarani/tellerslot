@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Plants one mistake at a time in a copy of the core, and sees whether the proof checker refuses it.
-All have to be refused but the last, which is a known gap.
+All have to be refused but the last two, which are known gaps.
 
 A refusal alone could mean only that a proof no longer lines up with the code. That each of these is wrong by the
 contract itself is shown by the runs in core/proofs/Examples.antt, which mention no program.
@@ -20,6 +20,8 @@ SENDS = "    match io::write_all(TO_PIPE, &ask) {\n        Ok(()) => {}\n       
 TELLS = "    match io::write_all(ANSWER, &answer(&given, &ask, &reply)) {"
 REPLY = "    let reply = match read_all(FROM_PIPE, REPLY_LIMIT) {"
 READS_KEY = "    let mut key = [0; 64];\n    let _count = match io::read(7, &mut key) { Ok(count) => count, Err(_) => 0 };\n"
+
+DEEP = "fn deep(n: usize) -> usize { if n == 0 { 0 } else { let a = [n; 64]; let r = deep(n - 1); if r < 5 { r } else { a[3] } } }\n\n"
 
 # name, what to replace, with what, and whether the checker should accept it
 BUGS = [
@@ -43,8 +45,9 @@ BUGS = [
     ("records a refused request as allowed", '{ b" allowed " } else { b" refused " }', '{ b" allowed " } else { b" allowed " }', False),
     ("doesn't read the request to its end", "ASK_LIMIT: usize = 4097", "ASK_LIMIT: usize = 100", False),
     ("reads more of the reply than it may", "REPLY_LIMIT: usize = 262144", "REPLY_LIMIT: usize = 1048576", False),
-    # A known gap: the language can't prove that a program with input and output ends. The launcher's time limit covers it.
+    # Known gaps: the contract doesn't say how long the core takes or how much memory it uses, so it could end in no answer.
     ("never ends after a right guess", TELLS, "    if reply.len() == 7 { loop {} }\n" + TELLS, True),
+    ("runs out of memory after a right guess", "#[never_panics]\nfn main() -> u8", DEEP + "#[never_panics]\nfn main() -> u8", True),
 ]
 
 
@@ -62,6 +65,8 @@ def build(bug):
             code = code.replace(RECORDS, "").replace(SENDS, SENDS + RECORDS)
         else:
             code = code.replace(old, new, 1)
+        if DEEP in code:
+            code = code.replace(TELLS, "    if reply.len() == 7 { let _ = deep(100000000); }\n" + TELLS, 1)
         with open(path, "w") as f:
             f.write(code)
         env = dict(os.environ, XDG_CACHE_HOME=os.path.join(folder, "cache"))

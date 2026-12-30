@@ -118,9 +118,6 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
             waiting: AtomicUsize::new(0),
             today: Mutex::default(),
         };
-        if let Err(e) = read_rule(&agent) {
-            stop(e);
-        }
         agents.push(agent);
     }
     agents
@@ -375,10 +372,15 @@ fn serve(gate: &Gate, agent: &Agent, stream: UnixStream) -> io::Result<()> {
 
 fn check(path: &str) -> ! {
     if Path::new(path).is_dir() {
+        let mut is_good = true;
         for it in read_agents(Path::new(path)) {
+            if let Err(e) = read_rule(&it) {
+                println!("PROBLEM {e}");
+                is_good = false;
+            }
             println!("{} is user {}, and may use {} for {} changes and {} reads a day", it.name, it.user, it.rule.display(), it.changes, it.reads);
         }
-        std::process::exit(0)
+        std::process::exit(if is_good { 0 } else { 1 })
     }
     let rule = tellerslot_rules::read(&read_settings(Path::new(path)).unwrap_or_else(|e| stop(format!("{path}: {e}"))));
     for it in &rule.allows {
@@ -405,6 +407,10 @@ fn main() {
     // Nothing of this program's own may have a number that the core's channels need.
     while File::open("/dev/null").unwrap_or_else(|e| stop(e)).into_raw_fd() < 9 {}
     let agents = read_agents(&folder);
+    // The rule is read again for each request. A mistake in one agent's doesn't stop the others.
+    for e in agents.iter().filter_map(|it| read_rule(it).err()) {
+        eprintln!("tellerslot-gate: {e}");
+    }
     let gate = Arc::new(Gate { agents, pipe, log, core });
     for agent in &gate.agents {
         let path = log_path(&gate, agent, &time_text(SystemTime::now())[..10]);
@@ -425,11 +431,14 @@ fn main() {
             let _ = leave(&stream, BUSY);
             continue;
         }
-        let gate = gate.clone();
-        std::thread::spawn(move || {
-            let _ = serve(&gate, &gate.agents[i], stream);
-            gate.agents[i].waiting.fetch_sub(1, Ordering::SeqCst);
+        let own = gate.clone();
+        let started = std::thread::Builder::new().spawn(move || {
+            let _ = serve(&own, &own.agents[i], stream);
+            own.agents[i].waiting.fetch_sub(1, Ordering::SeqCst);
         });
+        if started.is_err() {
+            gate.agents[i].waiting.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 

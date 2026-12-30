@@ -73,6 +73,10 @@ pub fn read_settings(path: &Path) -> io::Result<Vec<u8>> {
 pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// The core reads 65,536 bytes, and the stamp needs some of them.
 pub const MOST_BYTES: usize = 60_000;
+/// Each is a tool for the agent.
+pub const MOST_ALLOWS: usize = 200;
+/// The core looks for each of these words at each place of the reply.
+pub const MOST_SHOWN: usize = 4096;
 
 fn hole(inside: &str) -> Result<Piece, String> {
     if inside == "id" {
@@ -181,8 +185,10 @@ pub fn read(text: &[u8]) -> Rule {
         let line = String::from_utf8_lossy(line);
         if is_comment {
             let text = line[1..].trim();
-            // A line that was switched off says nothing about the next one.
-            if !text.starts_with("allow ") && !text.starts_with("show ") {
+            // A line that was switched off takes its comment with it.
+            if text.starts_with("allow ") || text.starts_with("show ") {
+                about.clear();
+            } else {
                 about.push(text.to_string());
             }
             continue;
@@ -201,6 +207,12 @@ pub fn read(text: &[u8]) -> Rule {
             problem(i + 1, "a line has to start with \"allow \", \"show \" or #".into());
         }
         about.clear();
+    }
+    if rule.allows.len() > MOST_ALLOWS {
+        rule.problems.push(format!("there are more than {MOST_ALLOWS} allow lines"));
+    }
+    if rule.shows.iter().map(String::len).sum::<usize>() > MOST_SHOWN {
+        rule.problems.push(format!("the show lines have more than {MOST_SHOWN} letters together, and would take too long to look for"));
     }
     rule
 }

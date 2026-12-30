@@ -15,7 +15,7 @@ Please report one privately, through "Report a vulnerability" on the repository'
 ## Known limits
 
 - The proof covers the core. The gate, the pipe and the MCP front are tested, and not proved.
-- A core that never ends, or takes longer for some replies, would meet the contract. The gate stops it after 25 seconds. The core in this repository has no such behaviour, but the proof doesn't say so.
+- The contract says nothing of time or memory. A core that never ends, or runs out of memory, after some replies would meet it, and that would tell the agent something. The core in this repository does neither, but the proof doesn't say so. It does take longer when a reply has many places that nearly match a `show` line: up to about two seconds with the longest rule and reply that are accepted.
 - Root on the machine can read the key. So can the user `tellerslot-pipe`, for all services.
 - A limit is on the number of requests, and not on their total amount.
 - A request that ran into a time limit may have reached the service. The log says so, but Tellerslot can't tell.
@@ -34,3 +34,8 @@ Before the first release, groups of AI agents (Claude) attacked it from differen
 | | A number such as `1e-05` was shown as `1`. | A number is shown only if no letter follows it. |
 | | A reply that was cut off at 1 MB and had no length counted as whole. | It counts as no reply. |
 | | A rule file with a mistake gave the agent the wrong explanation, and an upgrade left the old programs running. | Fixed, with a dozen smaller things in the installer, the front and the README. |
+| 2 | Nothing serious. A second checker, written from RULE.md alone, agreed with the core in 104,000 cases. | |
+| | A call that the client had cancelled was still sent if it was waiting. | It is dropped. |
+| | When the gate stopped in the middle of a request, the agent wasn't told that the request may have arrived. | It is told. |
+| | A reply in chunks that was cut off in its last line counted as whole. | It counts as no reply. |
+| | A mistake in one agent's rule kept the gate from starting for all. | It only stops that agent. |

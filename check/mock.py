@@ -64,6 +64,8 @@ class Service(BaseHTTPRequestHandler):
             # Like a careless service, it repeats the key in its answer.
             return self.reply(200, {"id": "re_1", "object": "refund", "amount": int(asked["amount"][0]), "currency": "usd", "debug": key,
                                     "payment_intent": asked["payment_intent"][0], "status": "succeeded"})
+        if name == "hold":
+            time.sleep(2)
         if name == "slow":
             time.sleep(60)
         if name == "drop":
