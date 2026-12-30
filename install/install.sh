@@ -107,6 +107,7 @@ END
 }
 
 known() {
+    case $1 in *[!a-z0-9]*) echo "there is no service $1" >&2; exit 1 ;; esac
     folder=/etc/tellerslot/$1
     [ -n "$1" ] && [ -f "$folder/service" ] || { echo "there is no service $1" >&2; exit 1; }
 }

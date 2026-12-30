@@ -3,10 +3,12 @@
 
 usage: system.py CORE PROGRAMS   (as root; PROGRAMS is the folder with tellerslot-gate, tellerslot-pipe and tellerslot-mcp)
 """
+import collections
 import contextlib
 import glob
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -70,6 +72,8 @@ class System:
         self.set_key(key)
         shutil.copyfile(self.at("mock/ca.pem"), self.at("etc/ca.pem"))
         self.write("etc/service", f"host api.mock.test\naddress 127.0.0.1:{self.port}\nca {self.at('etc/ca.pem')}\nheader X-Version: 7\n")
+        os.chown(self.at("etc/service"), 0, PIPE)
+        os.chmod(self.at("etc/service"), 0o640)
         self.write("etc/agents", f"# two agents\nagent support-bot user {AGENT} rule support.rule changes {limits[0]} reads {limits[1]}\n"
                                  f"agent other-bot user {OTHER} rule other.rule changes 5 reads 5\n")
         self.write("etc/support.rule", rule)
@@ -104,7 +108,7 @@ class System:
         wait_for(is_up)
 
     def start_pipe(self):
-        self.pipe = self.start("pipe", user(PIPE) + [self.at("tellerslot-pipe"), self.at("etc"), self.at("pipe/pipe.sock")])
+        self.pipe = self.start("pipe", user(PIPE) + [self.at("tellerslot-pipe"), self.at("etc"), self.at("pipe/pipe.sock"), str(GATE)])
         wait_for(lambda: os.path.exists(self.at("pipe/pipe.sock")) and oct(os.stat(self.at("pipe/pipe.sock")).st_mode)[-3:] == "660")
 
     def start_gate(self):
@@ -203,6 +207,9 @@ def users(system):
     true(as_user(PIPE, "ls", system.at("log")).returncode, "nor can the pipe")
     code = "import socket,sys;socket.socket(socket.AF_UNIX).connect(sys.argv[1])"
     true("PermissionError" in as_user(AGENT, sys.executable, "-c", code, system.at("pipe/pipe.sock")).stdout, "the agent can't go around the core, to the pipe")
+    code = "import socket,sys;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(b'GET /v1/payments/around\\n');print('got',s.recv(99))"
+    in_group = subprocess.run(user(AGENT, PIPE) + [sys.executable, "-c", code, system.at("pipe/pipe.sock")], stdout=subprocess.PIPE, text=True)
+    true(in_group.stdout in ("", "got b''\n") and "someone other than the gate" in system.errors("pipe") and "around" not in str(system.seen()), "not even in the pipe's group")
     true("Permission" in as_user(AGENT, "sh", "-c", f"echo allow GET /{{id}} >> {system.at('etc/support.rule')}").stdout, "the agent can't change its rule")
     limits = open(f"/proc/{system.pipe.pid}/limits").read()
     true(re.search(r"Max core file size +0 +0 ", limits), "the pipe leaves no crash dump")
@@ -302,7 +309,7 @@ def trouble(system):
         it.wait(5)
         true(it.returncode and error in it.stderr.read().decode(), what)
         undo()
-    pipe = lambda: subprocess.Popen(user(PIPE) + [system.at("tellerslot-pipe"), system.at("etc"), system.at("pipe/x.sock")], stderr=subprocess.PIPE)
+    pipe = lambda: subprocess.Popen(user(PIPE) + [system.at("tellerslot-pipe"), system.at("etc"), system.at("pipe/x.sock"), str(GATE)], stderr=subprocess.PIPE)
     os.chmod(system.at("etc/key"), 0o640)
     bad("the pipe refuses a key that others may read", pipe, "chmod 600", lambda: os.chmod(system.at("etc/key"), 0o600))
     system.set_key("short")
@@ -317,8 +324,8 @@ def trouble(system):
     same(system.ask(REFUND % 11), "refused\n", "a changed rule holds from the next request on")
     system.write("etc/support.rule", good)
     for name, start in (("agents", gate), ("service", pipe), ("ca.pem", pipe)):
-        os.chmod(system.at("etc/" + name), 0o666)
-        bad(f"others may not be able to change {name}", start, "others can change", lambda: os.chmod(system.at("etc/" + name), 0o644))
+        os.chmod(system.at("etc/" + name), 0o660 if name == "service" else 0o666)
+        bad(f"others may not be able to change {name}", start, "others can change", lambda: os.chmod(system.at("etc/" + name), 0o640 if name == "service" else 0o644))
     os.chown(system.at("etc/support.rule"), AGENT, AGENT)
     same(system.ask(REFUND % 5), "not sent\n", "a running gate stops using a rule that belongs to the agent")
     os.chown(system.at("etc/support.rule"), 0, 0)
@@ -332,9 +339,11 @@ def trouble(system):
     system.write("etc/agents", text.replace(f"user {AGENT}", f"user {PIPE}"))
     bad("the pipe's user can't be an agent", gate, "can't be the user", lambda: system.write("etc/agents", text))
     text = open(system.at("etc/service")).read()
-    for old, new, want in ((r"address .*", "address 127.0.0.1", "needs a port"), ("host .*", "host api..mock", "api..mock"), ("ca .*", "ca " + system.at("etc/agents"), "no certificate")):
+    os.chmod(system.at("etc/service"), 0o644)
+    bad("the pipe refuses a service file that anyone can read", pipe, "anyone can read", lambda: os.chmod(system.at("etc/service"), 0o640))
+    for old, new, want in (("host .*", "host a.test\nhost b.test", "there twice"), (r"address .*", "address 127.0.0.1", "needs a port"), ("host .*", "host api..mock", "api..mock"), ("ca .*", "ca " + system.at("etc/agents"), "no certificate")):
         system.write("etc/service", re.sub(old, new, text))
-        bad(f"the pipe refuses the line {new[:18]}", pipe, want, lambda: None)
+        bad(f"the pipe refuses the line {new[:18]!r}", pipe, want, lambda: None)
     system.write("etc/service", text.replace("api.mock.test", "wrong.mock.test"))
     system.pipe.kill(), system.pipe.wait(), system.start_pipe()
     count = len(system.seen())
@@ -365,6 +374,62 @@ def torn(system):
         f.write("aaaaaaaaaaaaaaaa support-bot 2026-12-30T00:00:00Z allowed GET /v1/pa")
     same(system.ask(REFUND % 2)[:10], "status 200", "a request after a line with no end")
     true(re.search(r"/v1/pa\n[0-9a-f]{16} support-bot \S+ allowed POST /v1/refunds payment_intent=pi_3ABC&amount=2\n", system.log()), "has a line of its own")
+
+
+def mixed(system):
+    """Several things at once. The limit is 150 changes a day."""
+    waiting = lambda text, uid=AGENT: threading.Thread(target=lambda: got.append(system.ask(text, uid)))
+    got = []
+    # A rule that changes while a request waits
+    good = open(system.at("etc/support.rule")).read()
+    threads = [waiting("DELETE /v1/things/hold\n"), waiting(REFUND % 400)]
+    threads[0].start(), time.sleep(0.5), threads[1].start(), time.sleep(0.5)
+    start = time.time()
+    same(system.ask("GET /v1/payments/a\n", OTHER)[:10], "status 200", "another agent is answered while one waits")
+    true(time.time() - start < 1, "at once")
+    system.write("etc/support.rule", good.replace("5000", "300"))
+    [t.join() for t in threads]
+    same(sorted(it.split("\n")[0] for it in got), ["refused", "status 200"], "a request that waited is held against the rule as it is now")
+    system.write("etc/support.rule", good)
+
+    # A disk that is full
+    big = system.at("log/fill")
+    subprocess.run(["fallocate", "-l", str(os.statvfs(system.at("log")).f_bavail * 4096 - 500000), big], check=True)
+    count = len(system.seen())
+    same((system.ask(REFUND % 1), len(system.seen())), ("not sent\n", count), "a full disk: nothing is sent")
+    system.gate.kill(), system.gate.wait()
+    os.unlink(big)
+    system.start_gate()
+    same(system.ask(REFUND % 1)[:10], "status 200", "it goes on once there is room")
+
+    # The gate, the core or the pipe is killed at a random moment of a request, which takes about 3 ms, again and again
+    code = ("import socket,sys\ns=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);sys.stdin.readline();s.sendall(sys.argv[2].encode())\n"
+            "try: print(s.recv(999).decode().split(chr(10))[0])\nexcept OSError: print()")
+    random.seed(1)
+    answers = collections.Counter()
+    for i in range(240):
+        it = subprocess.Popen(user(AGENT) + [sys.executable, "-c", code, system.at("gate/gate.sock"), REFUND % (1000 + i)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        time.sleep(0.05)
+        it.stdin.write("\n"), it.stdin.flush()
+        time.sleep(random.random() * 0.004)
+        which = ("gate", "pipe", "core")[i % 3]
+        if which == "core":
+            subprocess.run(["pkill", "-KILL", "-f", "^" + system.at("core") + "$"])
+        else:
+            getattr(system, which).kill(), getattr(system, which).wait()
+        answers[it.communicate()[0].strip() or "no answer"] += 1
+        if which != "core":
+            getattr(system, "start_" + which)()
+    print("     answers:", dict(answers))
+    changes = lambda lines: [line for line in lines if " allowed " in line and " allowed GET" not in line]
+    log = open(glob.glob(system.at("log/*support-bot.log"))[0]).read().splitlines()
+    arrived = [one["body"] for one in system.seen() if one["line"].startswith("POST")]
+    logged = [line.split(" ", 5)[-1] for line in log if " allowed POST" in line]
+    same(len(arrived), len(set(arrived)) + (arrived.count("payment_intent=pi_3ABC&amount=1") - 1), "after 240 kills, nothing was sent twice")
+    true(all(any(body in line for line in logged) for body in arrived), f"all {len(arrived)} that arrived are in the log, which has {len(logged)}")
+    true(all(re.match(r"[0-9a-f]{16} support-bot \S{20} (allowed|refused|done|over-limit)", line) for line in log), "and each line has its form")
+    same(len(changes(log)), 150, "the limit held, counted by the log")
+    true(len(arrived) <= 150, "and by what the service saw")
 
 
 def slow(system):
@@ -452,8 +517,22 @@ GROUPS = {
     "features": lambda: with_system([requests, records, users, tools, trouble, gone, torn]),
     "slow": lambda: with_system([slow]),
     "limits": lambda: with_system([limits], limits=(3, 9)),
+    "mixed": lambda: with_disk(lambda: with_system([mixed], limits=(150, 9))),
     "many": lambda: with_many(),
 }
+
+
+def with_disk(run):
+    """Runs it with a small disk of its own in place of the folder for temporary files."""
+    folder = tempfile.mkdtemp()
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "size=60m,mode=1777", "tmpfs", folder], check=True)
+    try:
+        tempfile.tempdir = folder
+        run()
+    finally:
+        tempfile.tempdir = None
+        subprocess.run(["umount", "-l", folder], check=True)
+        os.rmdir(folder)
 
 
 def with_many():

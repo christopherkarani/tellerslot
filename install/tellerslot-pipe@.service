@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 [Service]
 User=tellerslot-pipe
 Group=tellerslot-pipe
-ExecStart=/usr/local/lib/tellerslot/tellerslot-pipe /etc/tellerslot/%i /run/tellerslot-pipe-%i/pipe.sock
+ExecStart=/usr/local/lib/tellerslot/tellerslot-pipe /etc/tellerslot/%i /run/tellerslot-pipe-%i/pipe.sock tellerslot-gate
 RuntimeDirectory=tellerslot-pipe-%i
 RuntimeDirectoryMode=0750
 Restart=on-failure

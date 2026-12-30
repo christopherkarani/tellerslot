@@ -64,7 +64,12 @@ sudo dist/install.sh add stripe      # asks for the host, and for the key
 sudo useradd --create-home support
 ```
 
-Two more things for a machine that matters. Give `/var/log/tellerslot` a disk partition of its own, because nothing is sent when it is full, and an agent that shares it could fill it. And run the agent in a container or another network namespace, with the gate's folder `/run/tellerslot-stripe` shared into it and the same user number: Linux tells every user on a machine how many bytes each connection carried, and so the length of the key and of each reply.
+Never put that user in the groups `tellerslot-pipe`, `tellerslot-gate`, `sudo` or `docker` either.
+
+Two more things for a machine that matters:
+
+- Before you start, give `/var/log/tellerslot` a disk partition of its own. Nothing is sent when it is full, and an agent that shares it could fill it.
+- Run the agent in a container, or another network namespace. Linux tells every user how many bytes each connection on the machine carried, and so the length of the key and of each reply. Share the gate's folder with it, use the number of the agent's user, and give it no way to root, since root in the container could be any agent: `docker run --user "$(id -u support)" --cap-drop ALL --security-opt no-new-privileges -v /run/tellerslot-stripe:/run/tellerslot-stripe:ro ...`
 
 **5. Write the rule.** Edit `/etc/tellerslot/stripe/support.rule`, and remove the `#` before the example in `/etc/tellerslot/stripe/agents`. Then check both, and start:
 
@@ -98,7 +103,7 @@ s.sendall(b"POST /v1/refunds payment_intent=pi_3ABC&amount=5001\n"); print(s.rec
 
 - To install a newer build, run `sudo dist/install.sh` again. It restarts what is running.
 - `sudo dist/install.sh key stripe` changes the key, and `sudo dist/install.sh remove stripe` deletes the key and the settings, and keeps the log.
-- A change to a rule holds from the next request on. An agent that is connected may have to list its tools again. After a change to `agents`, restart the gate. After a change to `service`, restart the pipe.
+- A change to a rule holds from the next request on. An agent that is connected may have to list its tools again. After a change to `agents`, restart the gate. Take an agent out of that file, and restart, before you delete its Linux user, as Linux gives the number to the next one. After a change to `service`, restart the pipe.
 - For another service, use `add` with another name. All pipes run as the same Linux user.
 
 ## Rules

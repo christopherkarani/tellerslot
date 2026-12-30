@@ -45,3 +45,5 @@ Before the first release, groups of AI agents (Claude) attacked it from differen
 | | A log line that was cut short, by a full disk or a power cut, ran into the next one. After a restart, that request wasn't counted against the limit. | The next line starts on its own. |
 | | The lengths of the key and of replies can be seen, and an agent can fill a disk that it shares with the log. | Listed above, with how to avoid it. |
 | | A request that waited in the gate was still sent after its client had gone. | It isn't sent. |
+| 4 | An administrator who put the agent in the pipe's Linux group would have let it around everything, with no warning. | The pipe only listens to the gate's user, and the gate refuses such an agent. |
+| | (One of the two agents of this round was stopped by its own safety filter before it had run anything. In its place, `check/system.py mixed` kills the parts at random moments of 240 requests, fills the disk, and changes the rule while a request waits.) | |

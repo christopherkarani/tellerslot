@@ -2,7 +2,9 @@
 //! Nothing here decides anything. The core reads the same file for itself, and only its reading counts.
 
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 /// A part of an `allow` line's template.
@@ -78,6 +80,27 @@ pub fn read_settings(path: &Path) -> io::Result<Vec<u8>> {
         }
     }
     std::fs::read(&path).map_err(named)
+}
+
+/// By name or number.
+pub fn user_id(name: &str) -> Option<u32> {
+    if let Ok(id) = name.parse() {
+        return Some(id);
+    }
+    let all = std::fs::read_to_string("/etc/passwd").ok()?;
+    let line = all.lines().find(|line| line.split(':').next() == Some(name))?;
+    line.split(':').nth(2)?.parse().ok()
+}
+
+/// Who is at the other end.
+pub fn user_of(stream: &UnixStream) -> io::Result<u32> {
+    let mut who: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+    let to = (&raw mut who).cast();
+    match unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, to, &mut size) } {
+        0 => Ok(who.uid),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];

@@ -36,9 +36,9 @@ printf 'api.mock.test\nwrong key 1234567890\n' | "$dist/install.sh" add stripe >
 printf 'api.mock.test\nfirst_key_1234567890\n' | "$dist/install.sh" add stripe > /dev/null
 install -m 644 /opt/mock/ca.pem $etc/ca.pem
 printf 'address 127.0.0.1:8443\nca %s/ca.pem\n' $etc >> $etc/service
-same "$(tellerslot-gate check $etc)" "" "no agents yet"
+same "$(tellerslot-gate check $etc | wc -l)" 1 "no agents yet"
 sed -i 's/^#agent/agent/' $etc/agents
-same "$(tellerslot-gate check $etc | cut -d, -f1)" "support-bot is user $(id -u support)" "the agent, by check"
+same "$(tellerslot-gate check $etc | head -1 | cut -d, -f1)" "support-bot is user $(id -u support)" "the agent, by check"
 tellerslot-gate check $etc/support.rule > /dev/null
 systemctl enable -q --now tellerslot-pipe@stripe tellerslot-gate@stripe
 ready
@@ -70,6 +70,14 @@ same "$(unshare -n runuser -u support -- python3 /opt/ask.py "POST /v1/refunds p
 folder=$(stat -c %i /run/tellerslot-stripe)
 systemctl restart tellerslot-gate@stripe; ready
 same "$(stat -c %i /run/tellerslot-stripe)" "$folder" "a restart keeps the gate's folder, which a container may share"
+
+usermod -aG tellerslot-pipe support
+same "$(tellerslot-gate check $etc 2>&1 | grep -c "in the group tellerslot-pipe")" 1 "check refuses an agent in the pipe's group"
+gpasswd -d support tellerslot-pipe > /dev/null
+groupadd -f sudo; usermod -aG sudo support
+same "$(tellerslot-gate check $etc 2>&1 | grep -c "WARNING.*sudo")" 1 "and warns of one in the group sudo"
+gpasswd -d support sudo > /dev/null
+same "$("$dist/install.sh" key stripe/ 2>&1)" "there is no service stripe/" "a name with a slash"
 
 chmod 600 $etc/support.rule
 same "$(tellerslot-gate check $etc | grep -c "PROBLEM.*support.rule.*denied")" 1 "check finds a rule that the gate can't read"

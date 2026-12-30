@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tellerslot_rules::{note, read_settings};
+use tellerslot_rules::{note, read_settings, user_id, user_of};
 
 /// The whole exchange has to fit in this, and the launcher waits a little longer.
 const TIME: Duration = Duration::from_secs(20);
@@ -67,15 +67,18 @@ fn read_key(path: &Path) -> String {
 
 fn read_service(folder: &Path) -> Service {
     let key = read_key(&folder.join("key"));
+    if std::fs::metadata(folder.join("service")).is_ok_and(|it| it.mode() & 0o007 != 0) {
+        stop("anyone can read the file service. Fix it with: chmod o= service");
+    }
     let text = read_settings(&folder.join("service")).unwrap_or_else(|e| stop(format!("can't read service: {e}")));
     let text = String::from_utf8(text).unwrap_or_else(|e| stop(format!("service: {e}")));
     let (mut host, mut address, mut ca) = (String::new(), String::new(), None);
     let (mut headers, mut has_auth) = (String::new(), false);
     for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         match line.split_once(' ') {
-            Some(("host", it)) => host = it.into(),
-            Some(("address", it)) => address = it.into(),
-            Some(("ca", it)) => ca = Some(it.to_string()),
+            Some(("host", it)) if host.is_empty() => host = it.into(),
+            Some(("address", it)) if address.is_empty() => address = it.into(),
+            Some(("ca", it)) if ca.is_none() => ca = Some(it.to_string()),
             Some(("header", it)) => {
                 let is_plain = it.bytes().all(|c| (32..127).contains(&c));
                 let name = it.split_once(": ").map_or("", |it| it.0);
@@ -85,7 +88,7 @@ fn read_service(folder: &Path) -> Service {
                 has_auth |= it.contains("{key}");
                 headers += &format!("{}\r\n", it.replace("{key}", &key));
             }
-            _ => stop(format!("service: can't read the line that starts with \"{}\"", line.split(' ').next().unwrap_or(""))),
+            _ => stop(format!("service: can't use the line that starts with \"{}\", or it is there twice", line.split(' ').next().unwrap_or(""))),
         }
     }
     if !has_auth {
@@ -327,7 +330,8 @@ fn serve(service: &Service, mut core: UnixStream) -> io::Result<()> {
 fn main() {
     stay_private();
     let args: Vec<String> = std::env::args().collect();
-    let [_, folder, path] = &args[..] else { stop("usage: tellerslot-pipe FOLDER SOCKET") };
+    let [_, folder, path, gate] = &args[..] else { stop("usage: tellerslot-pipe FOLDER SOCKET GATE_USER") };
+    let gate = user_id(gate).unwrap_or_else(|| stop(format!("there is no user {gate}")));
     let service: &'static Service = Box::leak(Box::new(read_service(Path::new(folder))));
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path).unwrap_or_else(|e| stop(format!("{path}: {e}")));
@@ -335,6 +339,10 @@ fn main() {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660)).unwrap_or_else(|e| stop(e));
     static OPEN: AtomicUsize = AtomicUsize::new(0);
     for core in listener.incoming().flatten() {
+        if !user_of(&core).is_ok_and(|it| it == gate) {
+            note!("tellerslot-pipe: someone other than the gate connected, and got nothing. Who is in this program's group?");
+            continue;
+        }
         if OPEN.fetch_add(1, Ordering::SeqCst) >= MOST_AT_ONCE {
             OPEN.fetch_sub(1, Ordering::SeqCst);
             continue;

@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tellerslot_rules::{Piece, note, read_settings};
+use tellerslot_rules::{Piece, note, read_settings, user_id, user_of};
 
 /// How long a core may take, which is longer than the pipe's own limit.
 const TIME: Duration = Duration::from_secs(25);
@@ -74,14 +74,25 @@ fn stop(why: impl std::fmt::Display) -> ! {
 
 // ---- Settings
 
-fn user_id(name: &str) -> Option<u32> {
-    if let Ok(id) = name.parse() {
-        return Some(id);
-    }
-    let all = std::fs::read_to_string("/etc/passwd").ok()?;
-    let line = all.lines().find(|line| line.split(':').next() == Some(name))?;
-    line.split(':').nth(2)?.parse().ok()
+/// The groups of a user, by number and name.
+fn groups_of(user: u32) -> Vec<(u32, String)> {
+    let mut ids = vec![0; 1024];
+    let mut count = ids.len() as i32;
+    let found = unsafe {
+        let Some(it) = libc::getpwuid(user).as_ref() else { return Vec::new() };
+        libc::getgrouplist(it.pw_name, it.pw_gid, ids.as_mut_ptr(), &mut count)
+    };
+    ids.truncate(if found < 0 { ids.len() } else { count as usize });
+    let all = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    let name_of = |id: u32| {
+        let line = all.lines().find(|line| line.split(':').nth(2) == Some(&id.to_string()));
+        line.and_then(|line| line.split(':').next()).unwrap_or("").to_string()
+    };
+    ids.into_iter().map(|id| (id, name_of(id))).collect()
 }
+
+/// Whoever is in one of these can become root.
+const LIKE_ROOT: [&str; 6] = ["root", "sudo", "wheel", "docker", "lxd", "disk"];
 
 /// Each line is like: agent support-bot user support rule support-bot.rule changes 20 reads 1000
 fn read_agents(folder: &Path) -> Vec<Agent> {
@@ -89,6 +100,12 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
     let text = read_settings(&path).unwrap_or_else(|e| stop(format!("{}: {e}", path.display())));
     let text = String::from_utf8(text).unwrap_or_else(|e| stop(format!("agents: {e}")));
     let mut agents: Vec<Agent> = Vec::new();
+    // Groups that lead to the pipe, the settings or the log.
+    let mut closed = vec![unsafe { libc::getegid() }; 1];
+    let mut own = [0; 256];
+    let count = unsafe { libc::getgroups(own.len() as i32, own.as_mut_ptr()) };
+    closed.extend(&own[..count.max(0) as usize]);
+    closed.extend(std::fs::metadata(folder.join("key")).map(|it| it.gid()));
     for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let words: Vec<&str> = line.split(' ').collect();
         let ["agent", name, "user", user, "rule", rule, "changes", changes, "reads", reads] = words[..] else {
@@ -104,6 +121,14 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
         let has_key = std::fs::metadata(folder.join("key")).is_ok_and(|it| it.uid() == user);
         if has_key || user == unsafe { libc::geteuid() } {
             stop("agents: an agent can't be the user of the gate or of the pipe");
+        }
+        for (id, group) in groups_of(user) {
+            if closed.contains(&id) {
+                stop(format!("agents: {name}: its user is in the group {group}, which would let it go around the gate"));
+            }
+            if LIKE_ROOT.contains(&group.as_str()) {
+                note!("tellerslot-gate: WARNING: {name}: its user is in the group {group}, so it can become root and read the key");
+            }
         }
         if agents.iter().any(|it| it.user == user || it.name == name) {
             stop(format!("agents: {name}: each agent needs a name and a user of its own"));
@@ -352,16 +377,6 @@ fn end_line(log: &mut File) -> io::Result<()> {
     if last != [b'\n'] { log.write_all(b"\n") } else { Ok(()) }
 }
 
-fn user_of(stream: &UnixStream) -> io::Result<u32> {
-    let mut who: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut size = size_of::<libc::ucred>() as libc::socklen_t;
-    let to = (&raw mut who).cast();
-    match unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, to, &mut size) } {
-        0 => Ok(who.uid),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
 /// Closing a socket that still holds something unread would take the answer away from the other side.
 fn leave(mut stream: &UnixStream, answer: &[u8]) -> io::Result<()> {
     stream.write_all(answer)?;
@@ -403,6 +418,7 @@ fn check(path: &str) -> ! {
             }
             println!("{} is user {}, and may use {} for {} changes and {} reads a day", it.name, it.user, it.rule.display(), it.changes, it.reads);
         }
+        println!("This is what the files say. A change to the agents holds once the gate is restarted");
         std::process::exit(if is_good { 0 } else { 1 })
     }
     let rule = tellerslot_rules::read(&read_settings(Path::new(path)).unwrap_or_else(|e| stop(format!("{path}: {e}"))));
