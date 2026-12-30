@@ -1,0 +1,540 @@
+-- What reads and writes do to the core's claim. No goal of the compiler's is cited here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.std.specs.Lemmas.Io use
+    all_and_one_more, append_assoc, append_nothing, is_a_read, is_a_write, joined_append, or_true,
+    read_adds_no_output, take-drop, write_adds_no_input
+from Rattle.std.specs.System.Io use
+    Exchange, GivesUp, Reads, Writes, WritesOn, bytes_in, bytes_out, bytes_read, count_of, decode, input_of,
+    is_transfer, joined, no_write_yet, one_more_write, output_of
+from Rattle.teller.specs use
+    Finished, Guarded, ReadFails, ReadUpTo, Reading, ReadsAll, StoppedBy, allowed, answer, entry,
+    gave_nothing, has_failed,
+    is_end, is_failure, is_ours, message, nothing_yet, one_more
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all, any
+from native.Bool use eqb
+from native.List use drop, length, length-append, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use Path, ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One call
+
+adds : (part : Exchange → List ℕ) (calls : List Exchange) (call : Exchange)
+    → joined (map part (calls ++ [ call ])) ≡ joined (map part calls) ++ part call
+adds part [] call = append_nothing (part call)
+adds part (first ∷ rest) call =
+    ap (part first ++◌) (adds part rest call) ∙ sym (append_assoc (part first) _ _)
+
+mod _ {file size : ℕ} {before after : List Exchange} (it : Reads file size before after) where
+  named : (size : ℕ) → Exchange
+  named size = record it.call {
+    request = record it.call.request { name = "read"; arguments = [ file, size ] }; }
+
+  read_in : (other : ℕ)
+      → bytes_in other after ≡ bytes_in other before ++ cond (eqb file other) (bytes_read it.call) []
+  read_in other =
+      ap (bytes_in other) (sym it.is_next)
+      ∙ adds (input_of other) before it.call
+      ∙ ap (bytes_in other before ++◌) (
+          (λ i. input_of other (record it.call {
+            request = record it.call.request { name = it.name i; arguments = it.arguments i }; }))
+          ∙ part size it.not_empty)
+    where
+      part : (size : ℕ) → 0 < size
+          → input_of other (record it.call {
+              request = record it.call.request { name = "read"; arguments = [ file, size ] }; })
+            ≡ cond (eqb file other) (bytes_read it.call) []
+      part zero positive = absurd (omega only positive)
+      part (suc _) _ = refl
+
+  read_out : (other : ℕ) → bytes_out other after ≡ bytes_out other before
+  read_out other = read_adds_no_output it other ∙ append_nothing _
+
+  read_ours : eqb file 3 || (eqb file 0 || (eqb file 5 || false)) ≡ true → is_ours it.call ≡ true
+  read_ours is_one =
+      (λ i. is_ours (record it.call {
+        request = record it.call.request { name = it.name i; arguments = it.arguments i }; }))
+      ∙ part size it.not_empty ∙ is_one
+    where
+      part : (size : ℕ) → 0 < size
+          → is_ours (record it.call {
+              request = record it.call.request { name = "read"; arguments = [ file, size ] }; })
+            ≡ eqb file 3 || (eqb file 0 || (eqb file 5 || false))
+      part zero positive = absurd (omega only positive)
+      part (suc _) _ = refl
+
+mod _ {file : ℕ} {bytes : List ℕ} {before after : List Exchange} (it : Writes file bytes before after) where
+  write_out : (other : ℕ)
+      → bytes_out other after ≡ bytes_out other before ++ cond (eqb file other) (take (count_of it.call) bytes) []
+  write_out other =
+      ap (bytes_out other) (sym it.is_next)
+      ∙ adds (output_of other) before it.call
+      ∙ ap (bytes_out other before ++◌) (
+          (λ i. output_of other (record it.call {
+            request = record it.call.request {
+              name = it.name i; arguments = it.arguments i; sent = it.sent i }; }))
+          ∙ part (length bytes) it.not_empty)
+    where
+      part : (size : ℕ) → 0 < size
+          → output_of other (record it.call {
+              request = record it.call.request {
+                name = "write"; arguments = [ file, size ]; sent = [ bytes ] }; })
+            ≡ cond (eqb file other) (take (count_of it.call) bytes) []
+      part zero positive = absurd (omega only positive)
+      part (suc _) _ = refl
+
+  write_in : (other : ℕ) → bytes_in other after ≡ bytes_in other before
+  write_in other = write_adds_no_input it other ∙ append_nothing _
+
+  write_ours : eqb file 6 || (eqb file 4 || eqb file 1) ≡ true → is_ours it.call ≡ true
+  write_ours is_one =
+      (λ i. is_ours (record it.call {
+        request = record it.call.request { name = it.name i; arguments = it.arguments i }; }))
+      ∙ part (length bytes) it.not_empty ∙ is_one
+    where
+      part : (size : ℕ) → 0 < size
+          → is_ours (record it.call {
+              request = record it.call.request { name = "write"; arguments = [ file, size ] }; })
+            ≡ eqb file 6 || (eqb file 4 || eqb file 1)
+      part zero positive = absurd (omega only positive)
+      part (suc _) _ = refl
+
+  -- A write that took nothing is a failure.
+  write_fails : eqb file 6 || (eqb file 4 || eqb file 1) ≡ true → count_of it.call ≡ 0 → has_failed it.call ≡ true
+  write_fails is_one none = took_nothing _ it.call.result (is_write ∙ is_one) none
+    where
+      part : (size : ℕ) → 0 < size
+          → (let call = record it.call {
+              request = record it.call.request { name = "write"; arguments = [ file, size ] }; } in
+            is_transfer "write" 6 call || (is_transfer "write" 4 call || is_transfer "write" 1 call))
+            ≡ eqb file 6 || (eqb file 4 || eqb file 1)
+      part zero positive = absurd (omega only positive)
+      part (suc _) _ = refl
+
+      is_write :
+          is_transfer "write" 6 it.call || (is_transfer "write" 4 it.call || is_transfer "write" 1 it.call)
+          ≡ eqb file 6 || (eqb file 4 || eqb file 1)
+      is_write =
+          (λ i. let call = record it.call {
+              request = record it.call.request { name = it.name i; arguments = it.arguments i }; } in
+            is_transfer "write" 6 call || (is_transfer "write" 4 call || is_transfer "write" 1 call))
+          ∙ part (length bytes) it.not_empty
+
+      took_nothing : (is_write : Bool) (answer : ℤ) → is_write ≡ true
+          → elim answer as (λ _. ℕ) [ pos count ↦ count | _ ↦ 0 ] ≡ 0 → is_failure is_write answer ≡ true
+      took_nothing _ (pos zero) writes _ = writes
+      took_nothing _ (pos (suc _)) _ none = absurd (omega only none)
+      took_nothing _ (negsuc _) _ _ = refl
+
+still_ours : {before after : List Exchange} (call : Exchange)
+    → before ++ [ call ] ≡ after → is_ours call ≡ true → all is_ours before ≡ true → all is_ours after ≡ true
+still_ours {before} call is_next ours so_far =
+    ap (all is_ours) (sym is_next) ∙ all_and_one_more is_ours before call ours ∙ so_far
+
+-- ---- Several calls
+
+-- `now` is what they moved on that channel, and they did nothing else.
+pub record Moves (file : ℕ) (before after : List Exchange) (taken given : List ℕ) : Type 0 where
+  pub ours : all is_ours before ≡ true → all is_ours after ≡ true
+  pub in_is : (other : ℕ) → bytes_in other after ≡ bytes_in other before ++ cond (eqb file other) taken []
+  pub out_is : (other : ℕ) → bytes_out other after ≡ bytes_out other before ++ cond (eqb file other) given []
+
+both_parts : (is_file : Bool) (a b : List ℕ) → cond is_file a [] ++ cond is_file b [] ≡ cond is_file (a ++ b) []
+both_parts true _ _ = refl
+both_parts false _ _ = refl
+
+none_either_way : (is_file : Bool) → Path (List ℕ) (cond is_file [] []) []
+none_either_way true = refl
+none_either_way false = refl
+
+nothing_moves : (file : ℕ) (calls : List Exchange) → Moves file calls calls [] []
+nothing_moves file calls = record {
+  ours = λ so_far. so_far;
+  in_is = λ other. sym (ap (bytes_in other calls ++◌) (none_either_way (eqb file other)) ∙ append_nothing _);
+  out_is = λ other. sym (ap (bytes_out other calls ++◌) (none_either_way (eqb file other)) ∙ append_nothing _);
+}
+
+pub reads_move : {file : ℕ} {before after : List Exchange} {got : List ℕ}
+    → eqb file 3 || (eqb file 0 || (eqb file 5 || false)) ≡ true
+    → Reading file before after got → Moves file before after got []
+reads_move {file} {before} _ nothing_yet = nothing_moves file before
+reads_move {file} {before} is_one (one_more middle after got size earlier it) =
+    let so_far = reads_move is_one earlier in
+    record {
+      ours = λ start. still_ours it.call it.is_next (read_ours it is_one) (so_far.ours start);
+      in_is = λ other.
+          read_in it other
+          ∙ ap (◌++ cond (eqb file other) (bytes_read it.call) []) (so_far.in_is other)
+          ∙ append_assoc (bytes_in other before) _ _
+          ∙ ap (bytes_in other before ++◌) (both_parts (eqb file other) got (bytes_read it.call));
+      out_is = λ other. read_out it other ∙ so_far.out_is other;
+    }
+
+pub writes_move : {file : ℕ} {bytes : List ℕ} {before after : List Exchange} {left : List ℕ}
+    → eqb file 6 || (eqb file 4 || eqb file 1) ≡ true
+    → WritesOn file bytes before after left
+    → (now : List ℕ) × (now ++ left ≡ bytes) × Moves file before after [] now
+writes_move {file} {before = before} _ no_write_yet = ([], refl, nothing_moves file before)
+writes_move {file} {bytes} {before} is_one (one_more_write middle after left earlier it) =
+    let (now, is_all, so_far) = writes_move is_one earlier in
+    let part = take (count_of it.call) left in
+    (now ++ part,
+      append_assoc now _ _ ∙ ap (now ++◌) (take-drop (count_of it.call) left) ∙ is_all,
+      record {
+        ours = λ start. still_ours it.call it.is_next (write_ours it is_one) (so_far.ours start);
+        in_is = λ other. write_in it other ∙ so_far.in_is other;
+        out_is = λ other.
+            write_out it other
+            ∙ ap (◌++ cond (eqb file other) part []) (so_far.out_is other)
+            ∙ append_assoc (bytes_out other before) _ _
+            ∙ ap (bytes_out other before ++◌) (both_parts (eqb file other) now part);
+      })
+
+-- ---- What the core has done so far
+
+pub record Did (calls : List Exchange) (given ask reply recorded sent told : List ℕ) : Type 0 where
+  pub only : all is_ours calls ≡ true
+  pub given_in : bytes_in 3 calls ≡ given
+  pub ask_in : bytes_in 0 calls ≡ ask
+  pub reply_in : bytes_in 5 calls ≡ reply
+  pub recorded_out : bytes_out 6 calls ≡ recorded
+  pub sent_out : bytes_out 4 calls ≡ sent
+  pub told_out : bytes_out 1 calls ≡ told
+
+pub at_first : Did [] [] [] [] [] [] []
+at_first = record {
+  only = refl; given_in = refl; ask_in = refl; reply_in = refl; recorded_out = refl; sent_out = refl;
+  told_out = refl }
+
+mod _ {before after : List Exchange} {given ask reply recorded sent told : List ℕ} where
+  pub read_given : {got : List ℕ} → Did before given ask reply recorded sent told → Reading 3 before after got
+      → Did after (given ++ got) ask reply recorded sent told
+  read_given {got} so_far reading = let it = reads_move refl reading in record {
+    only = it.ours so_far.only;
+    given_in = it.in_is 3 ∙ ap (◌++ got) so_far.given_in;
+    ask_in = it.in_is 0 ∙ append_nothing _ ∙ so_far.ask_in;
+    reply_in = it.in_is 5 ∙ append_nothing _ ∙ so_far.reply_in;
+    recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
+    sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
+    told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+  }
+
+  pub read_ask : {got : List ℕ} → Did before given ask reply recorded sent told → Reading 0 before after got
+      → Did after given (ask ++ got) reply recorded sent told
+  read_ask {got} so_far reading = let it = reads_move refl reading in record {
+    only = it.ours so_far.only;
+    given_in = it.in_is 3 ∙ append_nothing _ ∙ so_far.given_in;
+    ask_in = it.in_is 0 ∙ ap (◌++ got) so_far.ask_in;
+    reply_in = it.in_is 5 ∙ append_nothing _ ∙ so_far.reply_in;
+    recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
+    sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
+    told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+  }
+
+  pub read_reply : {got : List ℕ} → Did before given ask reply recorded sent told → Reading 5 before after got
+      → Did after given ask (reply ++ got) recorded sent told
+  read_reply {got} so_far reading = let it = reads_move refl reading in record {
+    only = it.ours so_far.only;
+    given_in = it.in_is 3 ∙ append_nothing _ ∙ so_far.given_in;
+    ask_in = it.in_is 0 ∙ append_nothing _ ∙ so_far.ask_in;
+    reply_in = it.in_is 5 ∙ ap (◌++ got) so_far.reply_in;
+    recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
+    sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
+    told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+  }
+
+  pub write_record : {now : List ℕ} → Did before given ask reply recorded sent told → Moves 6 before after [] now
+      → Did after given ask reply (recorded ++ now) sent told
+  write_record {now} so_far it = record {
+    only = it.ours so_far.only;
+    given_in = it.in_is 3 ∙ append_nothing _ ∙ so_far.given_in;
+    ask_in = it.in_is 0 ∙ append_nothing _ ∙ so_far.ask_in;
+    reply_in = it.in_is 5 ∙ append_nothing _ ∙ so_far.reply_in;
+    recorded_out = it.out_is 6 ∙ ap (◌++ now) so_far.recorded_out;
+    sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
+    told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+  }
+
+  pub write_message : {now : List ℕ} → Did before given ask reply recorded sent told → Moves 4 before after [] now
+      → Did after given ask reply recorded (sent ++ now) told
+  write_message {now} so_far it = record {
+    only = it.ours so_far.only;
+    given_in = it.in_is 3 ∙ append_nothing _ ∙ so_far.given_in;
+    ask_in = it.in_is 0 ∙ append_nothing _ ∙ so_far.ask_in;
+    reply_in = it.in_is 5 ∙ append_nothing _ ∙ so_far.reply_in;
+    recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
+    sent_out = it.out_is 4 ∙ ap (◌++ now) so_far.sent_out;
+    told_out = it.out_is 1 ∙ append_nothing _ ∙ so_far.told_out;
+  }
+
+  pub write_answer : {now : List ℕ} → Did before given ask reply recorded sent told → Moves 1 before after [] now
+      → Did after given ask reply recorded sent (told ++ now)
+  write_answer {now} so_far it = record {
+    only = it.ours so_far.only;
+    given_in = it.in_is 3 ∙ append_nothing _ ∙ so_far.given_in;
+    ask_in = it.in_is 0 ∙ append_nothing _ ∙ so_far.ask_in;
+    reply_in = it.in_is 5 ∙ append_nothing _ ∙ so_far.reply_in;
+    recorded_out = it.out_is 6 ∙ append_nothing _ ∙ so_far.recorded_out;
+    sent_out = it.out_is 4 ∙ append_nothing _ ∙ so_far.sent_out;
+    told_out = it.out_is 1 ∙ ap (◌++ now) so_far.told_out;
+  }
+
+-- ---- The claim after every call
+
+pub guarded : {calls : List Exchange} {given ask reply recorded sent told : List ℕ}
+    → Did calls given ask reply recorded sent told
+    → (to_record : List ℕ) → recorded ++ to_record ≡ entry given ask
+    → (to_send : List ℕ) → sent ++ to_send ≡ message given ask
+    → (to_answer : List ℕ) → told ++ to_answer ≡ answer given ask reply
+    → ((sent ≡ []) × (told ≡ [])) ⊎ (to_record ≡ [])
+    → Guarded calls
+guarded did to_record record_is to_send message_is to_answer answer_is in_order = record {
+  nothing_else = did.only;
+  left_to_record = to_record;
+  record_is = ap (◌++ to_record) did.recorded_out ∙ record_is
+      ∙ (λ i. entry (sym did.given_in i) (sym did.ask_in i));
+  left_to_send = to_send;
+  message_is = ap (◌++ to_send) did.sent_out ∙ message_is
+      ∙ (λ i. message (sym did.given_in i) (sym did.ask_in i));
+  left_to_answer = to_answer;
+  answer_is = ap (◌++ to_answer) did.told_out ∙ answer_is
+      ∙ (λ i. answer (sym did.given_in i) (sym did.ask_in i) (sym did.reply_in i));
+  recorded_first = elim in_order [
+    | inl none ↦ inl (did.sent_out ∙ none.0, did.told_out ∙ none.1)
+    | inr all ↦ inr all
+  ];
+}
+
+-- Before it writes anything, there is nothing to check.
+pub still_reading : {calls : List Exchange} {given ask : List ℕ} → Did calls given ask [] [] [] [] → Guarded calls
+still_reading did = guarded did _ refl _ refl _ refl (inl (refl, refl))
+
+pub sends : (given ask : List ℕ) → allowed given ask ≡ true → message given ask ≡ ask
+sends given ask is = ap (λ (b : Bool). cond b ask []) is
+
+pub sends_nothing : (given ask : List ℕ) → allowed given ask ≡ false → message given ask ≡ []
+sends_nothing given ask is = ap (λ (b : Bool). cond b ask []) is
+
+-- ---- How it ends
+
+abbrev pub Extends : (before after : List Exchange) → Type 0
+Extends before after = (more : List Exchange) × (before ++ more ≡ after)
+
+joined_calls : (a b c : List Exchange) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined_calls [] _ _ = refl
+joined_calls (x ∷ a) b c = ap (x ∷◌) (joined_calls a b c)
+
+no_more : (calls : List Exchange) → calls ++ [] ≡ calls
+no_more [] = refl
+no_more (x ∷ calls) = ap (x ∷◌) (no_more calls)
+
+pub then : {a b c : List Exchange} → Extends a b → Extends b c → Extends a c
+then {a} (more, is) (rest, ends) = (more ++ rest, sym (joined_calls a more rest) ∙ ap (◌++ rest) is ∙ ends)
+
+pub reading_extends : {file : ℕ} {before after : List Exchange} {got : List ℕ}
+    → Reading file before after got → Extends before after
+reading_extends {before} nothing_yet = ([], no_more before)
+reading_extends (one_more middle after got size earlier it) =
+    then (reading_extends earlier) ([ it.call ], it.is_next)
+
+pub writing_extends : {file : ℕ} {bytes : List ℕ} {before after : List Exchange} {left : List ℕ}
+    → WritesOn file bytes before after left → Extends before after
+writing_extends {before} no_write_yet = ([], no_more before)
+writing_extends (one_more_write _ _ _ earlier it) = then (writing_extends earlier) ([ it.call ], it.is_next)
+
+kept_by : (test : Exchange → Bool) (before more : List Exchange)
+    → any test before ≡ true → any test (before ++ more) ≡ true
+kept_by test [] more holds = absurd (cc only holds)
+kept_by test (first ∷ before) more holds = elim (split (test first) holds) [
+    | inl now ↦ ap (◌|| any test (before ++ more)) now
+    | inr later ↦ ap (test first ||◌) (kept_by test before more later) ∙ or_true _
+  ]
+  where
+    split : (a : Bool) {b : Bool} → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+    split true _ = inl refl
+    split false holds = inr holds
+
+abbrev pub Whole : (file limit : ℕ) (calls : List Exchange) (got : List ℕ) → Type 0
+Whole file limit calls got = (any (is_end file) calls ≡ true) ⊎ (limit ≤ length got)
+
+pub still_whole : {file limit : ℕ} {before after : List Exchange} {got : List ℕ}
+    → Extends before after → Whole file limit before got → Whole file limit after got
+still_whole {file} {before} (more, is) (inl ended) =
+    inl (sym (ap (any (is_end file)) is) ∙ kept_by (is_end file) before more ended)
+still_whole _ (inr full) = inr full
+
+up_to : (file : ℕ) {limit : ℕ} (calls : List Exchange) {got : List ℕ}
+    → bytes_in file calls ≡ got → Whole file limit calls got → ReadUpTo file limit calls
+up_to _ _ _ (inl ended) = inl ended
+up_to _ _ is (inr full) = inr (omega only (full, ap length is))
+
+pub finished : {calls : List Exchange} {given ask reply recorded sent told : List ℕ}
+    → Did calls given ask reply recorded sent told
+    → recorded ≡ entry given ask
+    → sent ≡ message given ask
+    → told ≡ answer given ask reply
+    → Whole 3 65536 calls given
+    → Whole 0 4097 calls ask
+    → (allowed given ask ≡ false) ⊎ Whole 5 262144 calls reply
+    → Finished calls
+finished {calls} did record_is message_is answer_is all_given all_asked all_replied = record {
+  record_is = did.recorded_out ∙ record_is ∙ (λ i. entry (sym did.given_in i) (sym did.ask_in i));
+  message_is = did.sent_out ∙ message_is ∙ (λ i. message (sym did.given_in i) (sym did.ask_in i));
+  answer_is = did.told_out ∙ answer_is
+      ∙ (λ i. answer (sym did.given_in i) (sym did.ask_in i) (sym did.reply_in i));
+  all_given = up_to 3 calls did.given_in all_given;
+  all_asked = up_to 0 calls did.ask_in all_asked;
+  all_replied = elim all_replied [
+    | inl refused ↦ inl ((λ i. allowed (did.given_in i) (did.ask_in i)) ∙ refused)
+    | inr all ↦ inr (up_to 5 calls did.reply_in all)
+  ];
+}
+
+fails_too : (is_write : Bool) (answer : ℤ) → is_failure false answer ≡ true → is_failure is_write answer ≡ true
+fails_too _ (pos zero) failed = absurd (cc only failed)
+fails_too _ (pos (suc _)) failed = failed
+fails_too _ (negsuc _) _ = refl
+
+pub read_stops : {file : ℕ} {before after : List Exchange} → ReadFails file before after → StoppedBy after
+read_stops (middle, _, _, _, it, failed) = (middle, it.call, it.is_next, fails_too _ it.call.result failed)
+
+pub write_stops : {file : ℕ} {bytes : List ℕ} {before after : List Exchange} {error : ℕ}
+    → eqb file 6 || (eqb file 4 || eqb file 1) ≡ true → GivesUp file bytes before after error → StoppedBy after
+write_stops is_one (middle, _, _, it, none, _) = (middle, it.call, it.is_next, write_fails it is_one none)
+
+-- ---- One read, as the code sees it
+
+pub was_error : {E : Type 0} (as_err : ℕ → E) (answer : ℤ) (error : E)
+    → decode {A = Result ℕ E} Ok (λ code. Err (as_err code)) answer ≡ Err error → is_failure false answer ≡ true
+was_error _ (pos _) _ is = absurd (cc only is)
+was_error _ (negsuc _) _ _ = refl
+
+pub was_count : {E : Type 0} (as_err : ℕ → E) (answer : ℤ) (count : ℕ)
+    → decode {A = Result ℕ E} Ok (λ code. Err (as_err code)) answer ≡ Ok count → answer ≡ pos count
+was_count _ (pos own) count is = let same : own ≡ count = cc only is in ap pos same
+was_count _ (negsuc _) _ is = absurd (cc only is)
+
+at_the_end : (test : Exchange → Bool) (before : List Exchange) (call : Exchange)
+    → test call ≡ true → any test (before ++ [ call ]) ≡ true
+at_the_end test [] call holds = ap (◌|| false) holds
+at_the_end test (first ∷ before) call holds = ap (test first ||◌) (at_the_end test before call holds) ∙ or_true _
+
+-- A read that gave nothing was at the end.
+pub was_the_end : {file size : ℕ} {before after : List Exchange} (it : Reads file size before after)
+    → it.call.result ≡ pos 0 → any (is_end file) after ≡ true
+was_the_end {file} {before = before} it nothing =
+    sym (ap (any (is_end file)) it.is_next)
+    ∙ at_the_end (is_end file) before it.call (λ i. is_a_read it i && gave_nothing (nothing i))
+
+-- ---- The stages of one request
+
+abbrev pub Given : List Exchange → (given : List ℕ) → Type 0
+Given calls given = Did calls given [] [] [] [] [] × Whole 3 65536 calls given
+
+abbrev pub Asked : List Exchange → (given ask : List ℕ) → Type 0
+Asked calls given ask =
+    Did calls given ask [] [] [] [] × Whole 3 65536 calls given × Whole 0 4097 calls ask
+
+abbrev pub Recorded : List Exchange → (given ask : List ℕ) → Type 0
+Recorded calls given ask =
+    Did calls given ask [] (entry given ask) [] [] × Whole 3 65536 calls given × Whole 0 4097 calls ask
+
+abbrev pub Sent : List Exchange → (given ask : List ℕ) → Type 0
+Sent calls given ask =
+    Did calls given ask [] (entry given ask) (message given ask) []
+    × Whole 3 65536 calls given × Whole 0 4097 calls ask
+
+abbrev pub Replied : List Exchange → (given ask reply : List ℕ) → Type 0
+Replied calls given ask reply =
+    Did calls given ask reply (entry given ask) (message given ask) []
+    × Whole 3 65536 calls given × Whole 0 4097 calls ask × Whole 5 262144 calls reply
+
+pub then_given : {after : List Exchange} {given : List ℕ} → ReadsAll 3 65536 [] after given → Given after given
+then_given (reading, whole) = (read_given at_first reading, whole)
+
+mod _ {before after : List Exchange} {given ask : List ℕ} where
+  pub then_ask : Given before given → ReadsAll 0 4097 before after ask → Asked after given ask
+  then_ask (did, whole) (reading, whole_ask) =
+      (read_ask did reading, still_whole (reading_extends reading) whole, whole_ask)
+
+  -- All of the bytes were written.
+  all_written : {bytes now : List ℕ} → now ++ [] ≡ bytes → now ≡ bytes
+  all_written is = sym (append_nothing _) ∙ is
+
+  pub then_record : {line : List ℕ} → Asked before given ask → line ≡ entry given ask
+      → WritesOn 6 line before after [] → Recorded after given ask
+  then_record (did, given_whole, ask_whole) is writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      let longer = writing_extends writing in
+      (subst (λ all. Did after given ask [] all [] []) (all_written is_all ∙ is) (write_record did moves),
+        still_whole longer given_whole, still_whole longer ask_whole)
+
+  pub then_send : Recorded before given ask → allowed given ask ≡ true
+      → WritesOn 4 ask before after [] → Sent after given ask
+  then_send (did, given_whole, ask_whole) is_allowed writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      let longer = writing_extends writing in
+      (subst (λ all. Did after given ask [] (entry given ask) all [])
+          (all_written is_all ∙ sym (sends given ask is_allowed)) (write_message did moves),
+        still_whole longer given_whole, still_whole longer ask_whole)
+
+  pub then_reply : {reply : List ℕ} → Sent before given ask → ReadsAll 5 262144 before after reply
+      → Replied after given ask reply
+  then_reply (did, given_whole, ask_whole) (reading, whole) =
+      let longer = reading_extends reading in
+      (read_reply did reading, still_whole longer given_whole, still_whole longer ask_whole, whole)
+
+  pub while_ask : {got : List ℕ} → Given before given → Reading 0 before after got → Guarded after
+  while_ask (did, _) reading = still_reading (read_ask did reading)
+
+  pub while_record : {line left : List ℕ} → Asked before given ask → line ≡ entry given ask
+      → WritesOn 6 line before after left → Guarded after
+  while_record {left = left} (did, _, _) is writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      guarded (write_record did moves) left (is_all ∙ is) _ refl _ refl (inl (refl, refl))
+
+  pub while_refuse : {line left : List ℕ} → Recorded before given ask → allowed given ask ≡ false
+      → line ≡ answer given ask [] → WritesOn 1 line before after left → Guarded after
+  while_refuse {left = left} (did, _, _) refused is writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      guarded (write_answer did moves) [] (append_nothing _) _ refl left (is_all ∙ is) (inr refl)
+
+  pub while_send : {left : List ℕ} → Recorded before given ask → allowed given ask ≡ true
+      → WritesOn 4 ask before after left → Guarded after
+  while_send {left} (did, _, _) is_allowed writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      guarded (write_message did moves) [] (append_nothing _) left (is_all ∙ sym (sends given ask is_allowed))
+        _ refl (inr refl)
+
+  pub while_reply : {got : List ℕ} → Sent before given ask → Reading 5 before after got → Guarded after
+  while_reply (did, _, _) reading =
+      guarded (read_reply did reading) [] (append_nothing _) [] (append_nothing _) _ refl (inr refl)
+
+  pub while_answer : {reply line left : List ℕ} → Replied before given ask reply
+      → line ≡ answer given ask reply → WritesOn 1 line before after left → Guarded after
+  while_answer {left = left} (did, _, _, _) is writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      guarded (write_answer did moves) [] (append_nothing _) [] (append_nothing _) left (is_all ∙ is) (inr refl)
+
+  pub has_refused : {line : List ℕ} → Recorded before given ask → allowed given ask ≡ false
+      → line ≡ answer given ask [] → WritesOn 1 line before after [] → Finished after
+  has_refused (did, given_whole, ask_whole) refused is writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      let longer = writing_extends writing in
+      finished (write_answer did moves) refl (sym (sends_nothing given ask refused)) (all_written is_all ∙ is)
+        (still_whole longer given_whole) (still_whole longer ask_whole) (inl refused)
+
+  pub has_answered : {reply line : List ℕ} → Replied before given ask reply
+      → line ≡ answer given ask reply → WritesOn 1 line before after [] → Finished after
+  has_answered (did, given_whole, ask_whole, reply_whole) is writing =
+      let (now, is_all, moves) = writes_move refl writing in
+      let longer = writing_extends writing in
+      finished (write_answer did moves) refl refl (all_written is_all ∙ is)
+        (still_whole longer given_whole) (still_whole longer ask_whole) (inr (still_whole longer reply_whole))
+
+pub while_given : {after : List Exchange} {got : List ℕ} → Reading 3 [] after got → Guarded after
+while_given reading = still_reading (read_given at_first reading)

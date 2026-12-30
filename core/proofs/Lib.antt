@@ -1,14 +1,221 @@
+-- The answers to the compiler's goals. The lemmas that they use are in the other files.
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
+
 mod Texts
+mod Calls
+
 pub from Rattle.core.specs.Lemmas.Auto use auto
-from std.List use append-nil, append_assoc
-from Rattle.teller.crate.needs use number-returns-then-value-gt1000000000000000-goal
+from Prim.Native.Nat use ℕ, ◌≤◌
+use Rattle.std.contracts as std_contracts
+from Rattle.std.specs.Lemmas.Claims use only_own
+from Rattle.std.specs.Lemmas.Io use append_nothing, count_is
+from Rattle.std.specs.System.Io use Exchange, Reads, StartsWith, bytes_read, decode
+from Rattle.teller.crate.needs use number-returns-then-value-gt1000000000000000-goal,
+    read_all-read-always-goal, read_all-returns-in-Err-goal, read_all-returns-then-count-eq0-goal,
+    read_all-returns-goal, read_all-reading-init-goal, read_all-reading-preserved-goal,
+    main-read_all-always-goal, main-returns-in-Err-goal, main-read_all-2-always-goal, main-returns-in-Err-2-goal,
+    main-write_all-always-goal, main-returns-in-Err-3-goal, main-write_all-then-not-allowed-1-always-goal,
+    main-returns-then-not-allowed-1-goal, main-write_all-2-always-goal, main-returns-in-Err-4-goal,
+    main-read_all-3-always-goal, main-returns-in-Err-5-goal, main-write_all-3-always-goal, main-returns-goal
+from Rattle.teller.crate.proofs.Calls use
+    has_answered, has_refused, read_stops, then_ask, then_given, then_record, then_reply, then_send, was_count,
+    was_error, was_the_end, while_answer, while_ask, while_given, while_record, while_refuse, while_reply,
+    while_send, write_stops
 from Rattle.teller.crate.proofs.Texts use too_large
-from native.List use drop
+from Rattle.teller.specs use Reading, allowed, answer, entry, nothing_yet, one_more
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use pos
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use drop, length, length-append, length-take, take
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Bool use false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
 pub number-returns-then-value-gt1000000000000000 {𝓁} : number-returns-then-value-gt1000000000000000-goal {𝓁}
 number-returns-then-value-gt1000000000000000 known =
     grind (too_large known.value.result (known.borrow-next.new) known.if-value-gt1000000000000000.is, known.loop-c.invariant)
+
+abbrev Errno : Type 0
+Errno = std_contracts.io-Errno-Value
+
+abbrev as_error : ℕ → Errno
+as_error code = record { field-0 = code }
+
+-- What a read that gave `count` bytes put in the buffer.
+got_is : {file size : ℕ} {before after : List Exchange} (it : Reads file size before after) (buffer : List ℕ)
+    → StartsWith buffer it.call
+    → {result : Result ℕ Errno} → result ≡ decode Ok (λ error. Err (as_error error)) it.call.result
+    → (count : ℕ) → result ≡ Ok count
+    → bytes_read it.call ≡ take count buffer
+got_is it buffer starts is count is_ok =
+    sym starts
+    ∙ ap (λ n. take n buffer) (count_is it.call count (was_count as_error it.call.result count (sym is ∙ is_ok)))
+
+pub read_all-read-always {𝓁} : read_all-read-always-goal {𝓁}
+read_all-read-always known = own_steps λ _ it. (_, one_more _ _ _ _ known.reading.invariant.1 it)
+
+pub read_all-returns-in-Err {𝓁} : read_all-returns-in-Err-goal {𝓁}
+read_all-returns-in-Err known =
+    let (it, _, is) = known.read.ensures.io in
+    record { plain = tt; io = (_, _, _, known.reading.invariant.1, it,
+        was_error as_error it.call.result known.in-Err.field-0 (sym is ∙ known.in-Err.is)) }
+
+pub read_all-returns-then-count-eq0 {𝓁} : read_all-returns-then-count-eq0-goal {𝓁}
+read_all-returns-then-count-eq0 known =
+    let (it, starts, is) = known.read.ensures.io in
+    let none : it.call.result ≡ pos 0 =
+      was_count as_error it.call.result known.in-Ok.field-0 (sym is ∙ known.in-Ok.is) ∙ ap pos known.if-count-eq0.is in
+    let nothing : bytes_read it.call ≡ [] =
+      got_is it known.borrow-read.new starts is known.in-Ok.field-0 known.in-Ok.is
+      ∙ ap (λ n. take n known.borrow-read.new) known.if-count-eq0.is in
+    let same : known.reading.got ++ bytes_read it.call ≡ known.reading.got =
+      ap (known.reading.got ++◌) nothing ∙ append_nothing known.reading.got in
+    record {
+      plain = known.reading.invariant.0;
+      io = (subst (Reading known.args.file known.io.old known.read.io) same
+          (one_more _ _ _ _ known.reading.invariant.1 it),
+        inl (was_the_end it none));
+    }
+
+pub read_all-returns {𝓁} : read_all-returns-goal {𝓁}
+read_all-returns known = record { plain = known.reading.invariant.0;
+    io = (known.reading.invariant.1, inr (omega only (known.reading-test.is, known.len.ensures.value))) }
+
+pub read_all-reading-init {𝓁} : read_all-reading-init-goal {𝓁}
+read_all-reading-init known =
+    let empty = known.new-got.ensures.value in
+    (omega only (ap length empty), subst (Reading known.args.file known.io.old known.io.old) (sym empty) nothing_yet)
+
+pub read_all-reading-preserved {𝓁} : read_all-reading-preserved-goal {𝓁}
+read_all-reading-preserved known =
+    let (it, starts, is) = known.read.ensures.io in
+    let part : bytes_read it.call ≡ known.split_at.result.0.now =
+      got_is it known.borrow-read.new starts is known.in-Ok.field-0 known.in-Ok.is
+      ∙ sym known.split_at.ensures.front in
+    let same : known.reading.got ++ bytes_read it.call ≡ known.borrow-append.new =
+      ap (known.reading.got ++◌) part ∙ sym known.append.ensures.value in
+    let room : length known.split_at_mut-part.result.0.old ≤ known.room.result = elim known.if-room-lt4096.branch [
+        | inl way ↦ omega only (ap length known.split_at_mut-part.ensures.front,
+            length-take known.if-room-lt4096.value known.reading.chunk, way.value-is)
+        | inr way ↦ omega only (ap length known.split_at_mut-part.ensures.front,
+            length-take known.if-room-lt4096.value known.reading.chunk, way.value-is, way.if-room-lt4096.is)
+      ] in
+    let fits : length known.borrow-append.new ≤ known.args.limit =
+      omega only (sym (ap length same), length-append known.reading.got (bytes_read it.call), it.has_bytes, it.at_most,
+        room, known.room.is, known.len-2.ensures.value, known.reading.invariant.0) in
+    (fits, subst (Reading known.args.file known.io.old known.read.io) same
+        (one_more _ _ _ _ known.reading.invariant.1 it))
+
+pub main-read_all-always {𝓁} : main-read_all-always-goal {𝓁}
+main-read_all-always known = own_steps λ _ it. while_given it.1
+
+pub main-returns-in-Err {𝓁} : main-returns-in-Err-goal {𝓁}
+main-returns-in-Err known _ ends = rw (only_own ends) (record { plain = tt; io = inr (refl,
+    read_stops (rw known.in-Err.is at known.read_all.ensures.io)) })
+
+pub main-read_all-2-always {𝓁} : main-read_all-2-always-goal {𝓁}
+main-read_all-2-always known = own_steps λ _ it.
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    while_ask {ask = []} given it.1
+
+pub main-returns-in-Err-2 {𝓁} : main-returns-in-Err-2-goal {𝓁}
+main-returns-in-Err-2 known _ ends = rw (only_own ends) (record { plain = tt; io = inr (refl,
+    read_stops (rw known.in-Err-read_all.is at known.read_all-2.ensures.io)) })
+
+pub main-write_all-always {𝓁} : main-write_all-always-goal {𝓁}
+main-write_all-always known = own_steps λ _ it.
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    let asked = then_ask given (rw known.in-Ok-read_all.is at known.read_all-2.ensures.io) in
+    let line : known.deref-3.result.now ≡ entry known.in-Ok.field-0 known.in-Ok-read_all.field-0 = cc in
+    while_record asked line it.1
+
+pub main-returns-in-Err-3 {𝓁} : main-returns-in-Err-3-goal {𝓁}
+main-returns-in-Err-3 known _ ends = rw (only_own ends) (record { plain = tt; io = inr (refl,
+    write_stops refl (rw known.in-Err-write_all.is at known.write_all.ensures.io)) })
+
+pub main-write_all-then-not-allowed-1-always {𝓁} : main-write_all-then-not-allowed-1-always-goal {𝓁}
+main-write_all-then-not-allowed-1-always known = own_steps λ _ it.
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    let asked = then_ask given (rw known.in-Ok-read_all.is at known.read_all-2.ensures.io) in
+    let line : known.deref-3.result.now ≡ entry known.in-Ok.field-0 known.in-Ok-read_all.field-0 = cc in
+    let recorded = then_record asked line (rw known.in-Ok-write_all.is at known.write_all.ensures.io) in
+    let refused : allowed known.in-Ok.field-0 known.in-Ok-read_all.field-0 ≡ false = cc in
+    let told : known.deref-then-not-allowed-3.result.now ≡ answer known.in-Ok.field-0 known.in-Ok-read_all.field-0 [] = cc in
+    while_refuse recorded refused told it.1
+
+pub main-returns-then-not-allowed-1 {𝓁} : main-returns-then-not-allowed-1-goal {𝓁}
+main-returns-then-not-allowed-1 known _ ends = rw (only_own ends) (record { plain = tt; io = elim known.match-write_all-then-not-allowed-1.branch [
+  | inr way ↦ inr (way.value-is, write_stops refl (rw way.in-Err-write_all-2.is at known.write_all-then-not-allowed-1.ensures.io))
+  | inl way ↦ inl (way.value-is,
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    let asked = then_ask given (rw known.in-Ok-read_all.is at known.read_all-2.ensures.io) in
+    let line : known.deref-3.result.now ≡ entry known.in-Ok.field-0 known.in-Ok-read_all.field-0 = cc in
+    let recorded = then_record asked line (rw known.in-Ok-write_all.is at known.write_all.ensures.io) in
+    let refused : allowed known.in-Ok.field-0 known.in-Ok-read_all.field-0 ≡ false = cc in
+    let told : known.deref-then-not-allowed-3.result.now ≡ answer known.in-Ok.field-0 known.in-Ok-read_all.field-0 [] = cc in
+    has_refused recorded refused told (rw way.in-Ok-write_all-2.is at known.write_all-then-not-allowed-1.ensures.io))
+] })
+
+pub main-write_all-2-always {𝓁} : main-write_all-2-always-goal {𝓁}
+main-write_all-2-always known = own_steps λ _ it.
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    let asked = then_ask given (rw known.in-Ok-read_all.is at known.read_all-2.ensures.io) in
+    let line : known.deref-3.result.now ≡ entry known.in-Ok.field-0 known.in-Ok-read_all.field-0 = cc in
+    let recorded = then_record asked line (rw known.in-Ok-write_all.is at known.write_all.ensures.io) in
+    let passed : allowed known.in-Ok.field-0 known.in-Ok-read_all.field-0 ≡ true = cc in
+    let whole : known.deref-6.result.now ≡ known.in-Ok-read_all.field-0 = cc in
+    while_send recorded passed (rw whole at it.1)
+
+pub main-returns-in-Err-4 {𝓁} : main-returns-in-Err-4-goal {𝓁}
+main-returns-in-Err-4 known _ ends = rw (only_own ends) (record { plain = tt; io = inr (refl,
+    write_stops refl (rw known.in-Err-write_all-3.is at known.write_all-2.ensures.io)) })
+
+pub main-read_all-3-always {𝓁} : main-read_all-3-always-goal {𝓁}
+main-read_all-3-always known = own_steps λ _ it.
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    let asked = then_ask given (rw known.in-Ok-read_all.is at known.read_all-2.ensures.io) in
+    let line : known.deref-3.result.now ≡ entry known.in-Ok.field-0 known.in-Ok-read_all.field-0 = cc in
+    let recorded = then_record asked line (rw known.in-Ok-write_all.is at known.write_all.ensures.io) in
+    let passed : allowed known.in-Ok.field-0 known.in-Ok-read_all.field-0 ≡ true = cc in
+    let whole : known.deref-6.result.now ≡ known.in-Ok-read_all.field-0 = cc in
+    let sent = then_send recorded passed (rw whole at (rw known.in-Ok-write_all-3.is at known.write_all-2.ensures.io)) in
+    while_reply sent it.1
+
+pub main-returns-in-Err-5 {𝓁} : main-returns-in-Err-5-goal {𝓁}
+main-returns-in-Err-5 known _ ends = rw (only_own ends) (record { plain = tt; io = inr (refl,
+    read_stops (rw known.in-Err-read_all-2.is at known.read_all-3.ensures.io)) })
+
+pub main-write_all-3-always {𝓁} : main-write_all-3-always-goal {𝓁}
+main-write_all-3-always known = own_steps λ _ it.
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    let asked = then_ask given (rw known.in-Ok-read_all.is at known.read_all-2.ensures.io) in
+    let line : known.deref-3.result.now ≡ entry known.in-Ok.field-0 known.in-Ok-read_all.field-0 = cc in
+    let recorded = then_record asked line (rw known.in-Ok-write_all.is at known.write_all.ensures.io) in
+    let passed : allowed known.in-Ok.field-0 known.in-Ok-read_all.field-0 ≡ true = cc in
+    let whole : known.deref-6.result.now ≡ known.in-Ok-read_all.field-0 = cc in
+    let sent = then_send recorded passed (rw whole at (rw known.in-Ok-write_all-3.is at known.write_all-2.ensures.io)) in
+    let replied = then_reply sent (rw known.in-Ok-read_all-2.is at known.read_all-3.ensures.io) in
+    let told : known.deref-10.result.now
+        ≡ answer known.in-Ok.field-0 known.in-Ok-read_all.field-0 known.in-Ok-read_all-2.field-0 = cc in
+    while_answer replied told it.1
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known _ ends = rw (only_own ends) (record { plain = tt; io = elim known.match-write_all-3.branch [
+  | inr way ↦ inr (way.value-is, write_stops refl (rw way.in-Err-write_all-4.is at known.write_all-3.ensures.io))
+  | inl way ↦ inl (way.value-is,
+    let given = then_given (rw known.in-Ok.is at known.read_all.ensures.io) in
+    let asked = then_ask given (rw known.in-Ok-read_all.is at known.read_all-2.ensures.io) in
+    let line : known.deref-3.result.now ≡ entry known.in-Ok.field-0 known.in-Ok-read_all.field-0 = cc in
+    let recorded = then_record asked line (rw known.in-Ok-write_all.is at known.write_all.ensures.io) in
+    let passed : allowed known.in-Ok.field-0 known.in-Ok-read_all.field-0 ≡ true = cc in
+    let whole : known.deref-6.result.now ≡ known.in-Ok-read_all.field-0 = cc in
+    let sent = then_send recorded passed (rw whole at (rw known.in-Ok-write_all-3.is at known.write_all-2.ensures.io)) in
+    let replied = then_reply sent (rw known.in-Ok-read_all-2.is at known.read_all-3.ensures.io) in
+    let told : known.deref-10.result.now
+        ≡ answer known.in-Ok.field-0 known.in-Ok-read_all.field-0 known.in-Ok-read_all-2.field-0 = cc in
+    has_answered replied told (rw way.in-Ok-write_all-4.is at known.write_all-3.ensures.io))
+] })

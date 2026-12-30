@@ -11,7 +11,7 @@ from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.teller.crate.given use after-given, append-given, before_brace-given, fits-given, lines-given, number-given, pieces-given,
-    readable-given, show_all-given, run-given, some_line_allows-given, strip-given
+    read_all-given, readable-given, show_all-given, run-given, some_line_allows-given, strip-given
 from Rattle.teller.crate.proofs.Texts use open_hole, spelled
 use Rattle.teller.specs as specs
 
@@ -83,4 +83,10 @@ show_all = record {
   loop-line = λ now.
       now.to.old ++ specs.shown now.line-iterator now.reply.now
         ≡ now.args.to.old ++ specs.shown now.rule.now now.reply.now;
+}
+
+abbrev pub read_all {𝓁} : read_all-given {𝓁, _}
+read_all = record {
+  reading = λ now.
+      (length now.got ≤ now.limit) × specs.Reading now.file now.io.old now.io.now now.got;
 }
