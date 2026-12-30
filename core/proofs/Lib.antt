@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+mod Texts
+pub from Rattle.core.specs.Lemmas.Auto use auto
+from std.List use append-nil, append_assoc
+from Rattle.teller.crate.needs use number-returns-then-value-gt1000000000000000-goal
+from Rattle.teller.crate.proofs.Texts use too_large
+from native.List use drop
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub number-returns-then-value-gt1000000000000000 {𝓁} : number-returns-then-value-gt1000000000000000-goal {𝓁}
+number-returns-then-value-gt1000000000000000 known =
+    grind (too_large known.value.result (known.borrow-next.new) known.if-value-gt1000000000000000.is, known.loop-c.invariant)

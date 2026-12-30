@@ -1,0 +1,477 @@
+//! The core of Tellerslot: the part that applies the rule. Its contract is in `specs/`, and `proofs/` proves
+//! that this program keeps it.
+//!
+//! It handles one request and ends. It is never given the service's key, and it has no way to ask for it.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use std::io;
+
+const ASK: u32 = 0;
+const ANSWER: u32 = 1;
+const GIVEN: u32 = 3;
+const TO_PIPE: u32 = 4;
+const FROM_PIPE: u32 = 5;
+const RECORD: u32 = 6;
+
+const GIVEN_LIMIT: usize = 65536;
+const ASK_LIMIT: usize = 4097;
+const REPLY_LIMIT: usize = 262144;
+
+/// A kind of letter.
+#[derive(Clone, Copy)]
+enum Kind {
+    Digit,
+    Figure,
+    IdLetter,
+    Printable,
+}
+
+/// A part of a line that allows: a letter that has to be the same, an id, or a number up to a limit.
+#[derive(Drop)]
+enum Piece {
+    Same(u8),
+    Id,
+    UpTo(u64),
+    Never,
+}
+
+#[total]
+fn is_in(kind: Kind, c: u8) -> bool
+    ensures { result ≡ specs.is_in kind c }
+{
+    match kind {
+        Kind::Digit => c >= 48 && c <= 57,
+        Kind::Figure => c >= 48 && c <= 57 || c == 45 || c == 46,
+        Kind::IdLetter => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c == 45,
+        Kind::Printable => c >= 32 && c <= 126,
+    }
+}
+
+/// How many letters of that kind come first.
+#[total]
+fn run(kind: Kind, text: &[u8]) -> usize
+    ensures value { result ≡ specs.run kind text.now }
+    ensures fits { result ≤ length text.now }
+{
+    let mut size = 0;
+    for &c in text {
+        if !is_in(kind, c) {
+            return size;
+        }
+        size += 1;
+    }
+    size
+}
+
+/// What comes after the word, if the text starts with it.
+#[total]
+fn strip<'a>(word: &[u8], text: &'a [u8]) -> Option<&'a [u8]>
+    ensures { specs.text_of result ≡ specs.strip word.now text.now }
+{
+    let mut rest = text;
+    for &w in word {
+        if rest.len() == 0 {
+            return None;
+        }
+        if rest[0] != w {
+            return None;
+        }
+        rest = rest.split_at(1).1;
+    }
+    Some(rest)
+}
+
+/// The whole number from 1 to 1,000,000,000,000,000 that the text is, if it is one.
+#[total]
+fn number(text: &[u8]) -> Option<u64>
+    ensures { result ≡ specs.number text.now }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    if text[0] < 49 || text[0] > 57 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &c in text {
+        if !is_in(Kind::Digit, c) {
+            return None;
+        }
+        value = value * 10 + (c - 48) as u64;
+        if value > 1_000_000_000_000_000 {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+#[total]
+fn append(to: &mut Vec<u8>, more: &[u8])
+    ensures { to.new ≡ to.old ++ more.now }
+{
+    for &c in more {
+        to.push(c);
+    }
+}
+
+/// The lines that end, each without its newline.
+#[total]
+fn lines(text: &[u8]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.lines_after [] text.now }
+{
+    let mut all = Vec::new();
+    let mut begun = Vec::new();
+    for &c in text {
+        if c == 10 {
+            all.push(begun);
+            begun = Vec::new();
+        } else {
+            begun.push(c);
+        }
+    }
+    all
+}
+
+/// What a hole stands for, by the text inside its braces.
+#[total]
+fn hole(inside: &[u8]) -> Piece
+    ensures { result ≡ specs.hole inside.now }
+{
+    if let Some(rest) = strip(b"id", inside) {
+        if rest.len() == 0 {
+            return Piece::Id;
+        }
+    }
+    match strip(b"1..", inside) {
+        None => Piece::Never,
+        Some(digits) => match number(digits) {
+            None => Piece::Never,
+            Some(top) => Piece::UpTo(top),
+        },
+    }
+}
+
+/// A line that allows, in pieces.
+#[total]
+fn pieces(template: &[u8]) -> Vec<Piece>
+    ensures { result ≡ specs.pieces_after None template.now }
+{
+    let mut all = Vec::new();
+    let mut is_open = false;
+    let mut inside: Vec<u8> = Vec::new();
+    for &c in template {
+        if is_open {
+            if c == 123 && inside.len() == 0 {
+                all.push(Piece::Same(123));
+                is_open = false;
+            } else if c == 125 {
+                all.push(hole(&inside));
+                inside = Vec::new();
+                is_open = false;
+            } else {
+                inside.push(c);
+            }
+        } else if c == 123 {
+            is_open = true;
+        } else {
+            all.push(Piece::Same(c));
+        }
+    }
+    if is_open {
+        all.push(Piece::Never);
+    }
+    all
+}
+
+/// What is left of the request after one piece, or nothing if the piece doesn't fit.
+#[total]
+fn eat<'a>(piece: &Piece, ask: &'a [u8]) -> Option<&'a [u8]>
+    ensures { specs.text_of result ≡ specs.eat piece.now ask.now }
+{
+    match piece {
+        Piece::Same(own) => {
+            if ask.len() == 0 {
+                return None;
+            }
+            if *own != ask[0] {
+                return None;
+            }
+            Some(ask.split_at(1).1)
+        }
+        Piece::Id => {
+            let size = run(Kind::IdLetter, ask);
+            if size == 0 {
+                return None;
+            }
+            Some(ask.split_at(size).1)
+        }
+        Piece::UpTo(top) => {
+            let (digits, rest) = ask.split_at(run(Kind::Digit, ask));
+            match number(digits) {
+                None => None,
+                Some(value) => if value <= *top { Some(rest) } else { None },
+            }
+        }
+        Piece::Never => None,
+    }
+}
+
+/// Whether the pieces fit the whole request, up to its newline.
+#[total]
+fn fits(pieces: &[Piece], ask: &[u8]) -> bool
+    ensures { result ≡ specs.fits pieces.now ask.now }
+{
+    let mut rest = ask;
+    for piece in pieces {
+        match eat(piece, rest) {
+            None => return false,
+            Some(left) => rest = left,
+        }
+    }
+    rest.len() == 1 && rest[0] == 10
+}
+
+#[total]
+fn some_line_allows(rule: &[Vec<u8>], ask: &[u8]) -> bool
+    ensures { result ≡ specs.some_line_allows rule.now ask.now }
+{
+    for line in rule {
+        if let Some(template) = strip(b"allow ", line) {
+            if fits(&pieces(template), ask) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[total]
+fn readable(ask: &[u8]) -> bool
+    ensures { result ≡ specs.readable ask.now }
+{
+    if ask.len() > 4096 {
+        return false;
+    }
+    let mut ended = false;
+    for &c in ask {
+        if ended {
+            return false;
+        }
+        if c == 10 {
+            ended = true;
+        } else if !is_in(Kind::Printable, c) {
+            return false;
+        }
+    }
+    ended
+}
+
+#[total]
+fn allowed(given: &[u8], ask: &[u8]) -> bool
+    ensures { result ≡ specs.allowed given.now ask.now }
+{
+    readable(ask) && some_line_allows(rule(&lines(given)), ask)
+}
+
+#[total]
+fn stamp(lines: &[Vec<u8>]) -> &[u8]
+    ensures { result.now ≡ specs.first_line lines.now }
+{
+    if lines.len() == 0 { b"" } else { &lines[0] }
+}
+
+#[total]
+fn rule(lines: &[Vec<u8>]) -> &[Vec<u8>]
+    ensures { result.now ≡ specs.other_lines lines.now }
+{
+    if lines.len() == 0 { lines } else { lines.split_at(1).1 }
+}
+
+/// The line that goes into the record.
+#[total]
+fn entry(given: &[u8], ask: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.entry given.now ask.now }
+{
+    let lines = lines(given);
+    let mut entry = Vec::new();
+    append(&mut entry, stamp(&lines));
+    if !readable(ask) {
+        append(&mut entry, b" unreadable\n");
+        return entry;
+    }
+    append(&mut entry, if some_line_allows(rule(&lines), ask) { b" allowed " } else { b" refused " });
+    append(&mut entry, ask);
+    entry
+}
+
+/// What comes after the first place where the reply has the words.
+#[total]
+fn after<'a>(words: &[u8], reply: &'a [u8]) -> Option<&'a [u8]>
+    ensures { specs.text_of result ≡ specs.after words.now reply.now }
+{
+    let mut rest = reply;
+    'scan: loop {
+        if let Some(left) = strip(words, rest) {
+            return Some(left);
+        }
+        if rest.len() == 0 {
+            return None;
+        }
+        rest = rest.split_at(1).1;
+    }
+}
+
+#[total]
+fn before_brace(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.before_brace text.now }
+{
+    let mut words = Vec::new();
+    for &c in text {
+        if c == 123 {
+            return words;
+        }
+        words.push(c);
+    }
+    words
+}
+
+/// Adds the line that the agent is shown for a `show` line, if there is one.
+#[total]
+fn show(text: &[u8], reply: &[u8], to: &mut Vec<u8>)
+    ensures { to.new ≡ to.old ++ specs.shown_by (Some text.now) reply.now }
+{
+    let words = before_brace(text);
+    let left = match after(&words, reply) {
+        None => return,
+        Some(left) => left,
+    };
+    if words.len() < text.len() {
+        let size = run(Kind::Figure, left);
+        if size > 0 && size <= 20 {
+            append(to, &words);
+            append(to, left.split_at(size).0);
+            to.push(10);
+        }
+    } else {
+        append(to, &words);
+        to.push(10);
+    }
+}
+
+#[total]
+fn show_all(rule: &[Vec<u8>], reply: &[u8], to: &mut Vec<u8>)
+    ensures { to.new ≡ to.old ++ specs.shown rule.now reply.now }
+{
+    for line in rule {
+        if let Some(text) = strip(b"show ", line) {
+            show(text, reply, to);
+        }
+    }
+}
+
+/// The three digits of the service's answer.
+#[total]
+fn status(reply: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.status_after (specs.strip (specs.http) reply.now) }
+{
+    let mut status = Vec::new();
+    if let Some([a, b, c, ..]) = strip(b"HTTP/1.1 ", reply) {
+        if is_in(Kind::Digit, *a) && is_in(Kind::Digit, *b) && is_in(Kind::Digit, *c) {
+            append(&mut status, b"status ");
+            status.push(*a);
+            status.push(*b);
+            status.push(*c);
+            status.push(10);
+            return status;
+        }
+    }
+    append(&mut status, b"no status\n");
+    status
+}
+
+/// Everything that the agent is told.
+#[total]
+fn answer(given: &[u8], ask: &[u8], reply: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.answer given.now ask.now reply.now }
+{
+    let lines = lines(given);
+    let mut answer = Vec::new();
+    if !readable(ask) {
+        append(&mut answer, b"unreadable\n");
+        return answer;
+    }
+    if !some_line_allows(rule(&lines), ask) {
+        append(&mut answer, b"refused\n");
+        return answer;
+    }
+    append(&mut answer, &status(reply));
+    show_all(rule(&lines), reply, &mut answer);
+    answer
+}
+
+/// Reads a channel to its end, or up to a limit.
+fn read_all(file: u32, limit: usize) -> Result<Vec<u8>, ()>
+    ensures { elim result [ Ok got ↦ length got ≤ limit | Err _ ↦ ⊤ ] }
+    always io { specs.Own (λ calls. (got : List ℕ) × specs.Reading file io.old calls got) io.log }
+    ensures io {
+        elim result [
+          | Ok got ↦ specs.ReadsAll file limit io.old io.new got
+          | Err _ ↦ specs.ReadFails file io.old io.new
+        ]
+    }
+{
+    let mut got = Vec::new();
+    let mut chunk = [0; 4096];
+    'reading: while got.len() < limit {
+        let room = limit - got.len();
+        let part = chunk.split_at_mut(if room < 4096 { room } else { 4096 }).0;
+        let count = match io::read(file, part) {
+            Ok(count) => count,
+            Err(_) => return Err(()),
+        };
+        if count == 0 {
+            return Ok(got);
+        }
+        append(&mut got, part.split_at(count).0);
+    }
+    Ok(got)
+}
+
+#[never_panics]
+fn main() -> u8
+    always io { specs.Own specs.Guarded io.log }
+    ensures io { specs.Exits result (specs.all_calls io.log) }
+{
+    let given = match read_all(GIVEN, GIVEN_LIMIT) {
+        Ok(given) => given,
+        Err(()) => return 1,
+    };
+    let ask = match read_all(ASK, ASK_LIMIT) {
+        Ok(ask) => ask,
+        Err(()) => return 1,
+    };
+    match io::write_all(RECORD, &entry(&given, &ask)) {
+        Ok(()) => {}
+        Err(_) => return 1,
+    }
+    if !allowed(&given, &ask) {
+        return match io::write_all(ANSWER, &answer(&given, &ask, b"")) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        };
+    }
+    match io::write_all(TO_PIPE, &ask) {
+        Ok(()) => {}
+        Err(_) => return 1,
+    }
+    let reply = match read_all(FROM_PIPE, REPLY_LIMIT) {
+        Ok(reply) => reply,
+        Err(()) => return 1,
+    };
+    match io::write_all(ANSWER, &answer(&given, &ask, &reply)) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

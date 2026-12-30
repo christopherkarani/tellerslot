@@ -1,0 +1,107 @@
+-- What the core claims of its system calls. `Rule.antt` says what a rule means.
+--
+-- The core is never given the service's key, so the key appears nowhere here.
+
+pub mod Rule
+pub from Rule use *
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+pub from Rattle.std.specs.System.Io use Own, all_calls
+from Rattle.std.specs.System.Io use Exchange, Reads, bytes_in, bytes_out, bytes_read, is_transfer
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use all, any
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The channels: 0 the request, 1 the answer, 3 what the launcher gives (the stamp and the rule),
+-- 4 to the pipe, 5 from the pipe, 6 the record. Nothing else may be read or written, and no other
+-- system call may be made.
+abbrev pub is_ours : Exchange → Bool
+is_ours call =
+    is_transfer "read" 3 call || (is_transfer "read" 0 call || (is_transfer "read" 5 call
+      || (is_transfer "write" 6 call || (is_transfer "write" 4 call || is_transfer "write" 1 call))))
+
+-- True after every system call, and so also if the core is killed there.
+pub record Guarded (calls : List Exchange) : Type 0 where
+  pub nothing_else : all is_ours calls ≡ true
+  -- What it has written to the record so far is the start of this request's one line.
+  pub left_to_record : List ℕ
+  pub record_is : bytes_out 6 calls ++ left_to_record ≡ entry (bytes_in 3 calls) (bytes_in 0 calls)
+  -- What it has sent so far is the start of the request itself if a line of the rule allows that, and
+  -- otherwise nothing.
+  pub left_to_send : List ℕ
+  pub message_is : bytes_out 4 calls ++ left_to_send ≡ message (bytes_in 3 calls) (bytes_in 0 calls)
+  -- What it has told the agent so far is the start of the answer.
+  pub left_to_answer : List ℕ
+  pub answer_is :
+      bytes_out 1 calls ++ left_to_answer
+      ≡ answer (bytes_in 3 calls) (bytes_in 0 calls) (bytes_in 5 calls)
+  -- Nothing leaves before the whole line is in the record.
+  pub recorded_first :
+      ((bytes_out 4 calls ≡ []) × (bytes_out 1 calls ≡ [])) ⊎ (left_to_record ≡ [])
+
+-- It read that channel to its end, or up to a limit.
+abbrev pub gave_nothing : ℤ → Bool
+gave_nothing (pos zero) = true
+gave_nothing _ = false
+
+abbrev pub is_end : (file : ℕ) → Exchange → Bool
+is_end file call = is_transfer "read" file call && gave_nothing call.result
+
+abbrev pub ReadUpTo : (file limit : ℕ) → List Exchange → Type 0
+ReadUpTo file limit calls = (any (is_end file) calls ≡ true) ⊎ (limit ≤ length (bytes_in file calls))
+
+-- True when the core ends with status 0: everything is recorded, sent and answered.
+pub record Finished (calls : List Exchange) : Type 0 where
+  pub record_is : bytes_out 6 calls ≡ entry (bytes_in 3 calls) (bytes_in 0 calls)
+  pub message_is : bytes_out 4 calls ≡ message (bytes_in 3 calls) (bytes_in 0 calls)
+  pub answer_is : bytes_out 1 calls ≡ answer (bytes_in 3 calls) (bytes_in 0 calls) (bytes_in 5 calls)
+  pub all_given : ReadUpTo 3 65536 calls
+  pub all_asked : ReadUpTo 0 4097 calls
+  pub all_replied : (allowed (bytes_in 3 calls) (bytes_in 0 calls) ≡ false) ⊎ ReadUpTo 5 262144 calls
+
+-- Linux did not do what was asked: an error, or a write that took nothing. A read that gives nothing is
+-- the end of that input, and no failure.
+abbrev pub is_failure : (is_write : Bool) (answer : ℤ) → Bool
+is_failure is_write (pos zero) = is_write
+is_failure _ (pos (suc _)) = false
+is_failure _ (negsuc _) = true
+
+abbrev pub has_failed : Exchange → Bool
+has_failed call =
+    is_failure
+      (is_transfer "write" 6 call || (is_transfer "write" 4 call || is_transfer "write" 1 call))
+      call.result
+
+-- The core gave up, and did so at once after a call that failed.
+abbrev pub StoppedBy : List Exchange → Type 0
+StoppedBy calls =
+    (earlier : List Exchange) × (last : Exchange)
+    × (earlier ++ [ last ] ≡ calls) × (has_failed last ≡ true)
+
+-- There is no third way to end.
+abbrev pub Exits : (status : ℕ) → List Exchange → Type 0
+Exits status calls = ((status ≡ 0) × Finished calls) ⊎ ((status ≡ 1) × StoppedBy calls)
+
+-- ---- For the code's own contracts
+
+-- Each call since `before` was a read of that file, and together they gave these bytes.
+pub data Reading (file : ℕ) (before : List Exchange)
+    : (after : List Exchange) (got : List ℕ) → Type 0 where
+  nothing_yet : Reading file before before []
+  one_more : (middle after : List Exchange) (got : List ℕ) (size : ℕ)
+      → Reading file before middle got
+      → (it : Reads file size middle after)
+      → Reading file before after (got ++ bytes_read it.call)
+
+abbrev pub ReadFails : (file : ℕ) (before after : List Exchange) → Type 0
+ReadFails file before after =
+    (middle : List Exchange) × (got : List ℕ) × (size : ℕ) × Reading file before middle got
+    × (it : Reads file size middle after) × (is_failure false it.call.result ≡ true)
+
+abbrev pub ReadsAll : (file limit : ℕ) (before after : List Exchange) (got : List ℕ) → Type 0
+ReadsAll file limit before after got =
+    Reading file before after got × ((any (is_end file) after ≡ true) ⊎ (limit ≤ length got))

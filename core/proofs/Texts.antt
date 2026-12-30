@@ -1,0 +1,29 @@
+-- Facts about the rule's functions. No goal of the compiler's is cited here.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ◌↔◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.teller.types use Digit
+use Rattle.teller.specs as specs
+
+-- What a loop over digits has still to find out.
+abbrev pub spelled : (value : ℕ) → List ℕ → Option ℕ
+spelled value rest =
+    let all = specs.value_after value rest in
+    cond (eqb (specs.run Digit rest) (length rest) && leb all 1_000_000_000_000_000) (Some all) None
+
+abbrev pub open_hole : (is_open : Bool) (inside : List ℕ) → Option (List ℕ)
+open_hole is_open inside = cond is_open (Some inside) None
+
+pub grows : (value : ℕ) (rest : List ℕ) → value ≤ specs.value_after value rest
+grows _ [] = omega
+grows value (c ∷ rest) = omega only (grows (value * 10 + (c - 48)) rest)
+
+pub too_large : (value : ℕ) (rest : List ℕ) → 1_000_000_000_000_000 < value → spelled value rest ≡ None
+too_large value rest large =
+    let more : 1_000_000_000_000_000 < specs.value_after value rest = omega only (large, grows value rest) in grind_qf

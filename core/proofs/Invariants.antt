@@ -1,0 +1,86 @@
+-- What is true at the start of each turn of a loop.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ◌↔◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.teller.crate.given use after-given, append-given, before_brace-given, fits-given, lines-given, number-given, pieces-given,
+    readable-given, show_all-given, run-given, some_line_allows-given, strip-given
+from Rattle.teller.crate.proofs.Texts use open_hole, spelled
+use Rattle.teller.specs as specs
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-c = λ now.
+      (now.size + specs.run now.kind now.c-iterator ≡ specs.run now.kind now.text.now)
+      × (now.size + length now.c-iterator ≡ length now.text.now);
+}
+
+abbrev pub strip {𝓁} : strip-given {𝓁, _}
+strip = record {
+  loop-w = λ now. specs.strip now.w-iterator now.rest.now ≡ specs.strip now.word.now now.text.now;
+}
+
+abbrev pub number {𝓁} : number-given {𝓁, _}
+number = record {
+  loop-c = λ now.
+      (spelled now.value now.c-iterator ≡ spelled 0 now.text.now) × (now.value ≤ 1_000_000_000_000_000);
+}
+
+abbrev pub append {𝓁} : append-given {𝓁, _}
+append = record { loop-c = λ now. now.to.old ++ now.c-iterator ≡ now.args.to.old ++ now.more.now }
+
+abbrev pub lines {𝓁} : lines-given {𝓁, _}
+lines = record {
+  loop-c = λ now. now.all ++ specs.lines_after now.begun now.c-iterator ≡ specs.lines_after [] now.text.now;
+}
+
+abbrev pub pieces {𝓁} : pieces-given {𝓁, _}
+pieces = record {
+  loop-c = λ now.
+      (now.all ++ specs.pieces_after (open_hole now.is_open now.inside) now.c-iterator
+        ≡ specs.pieces_after None now.template.now)
+      × (now.is_open ≡ false → now.inside ≡ []);
+}
+
+abbrev pub fits {𝓁} : fits-given {𝓁, _}
+fits = record {
+  loop-piece = λ now. specs.fits now.piece-iterator now.rest.now ≡ specs.fits now.pieces.now now.ask.now;
+}
+
+abbrev pub some_line_allows {𝓁} : some_line_allows-given {𝓁, _}
+some_line_allows = record {
+  loop-line = λ now.
+      specs.some_line_allows now.line-iterator now.ask.now ≡ specs.some_line_allows now.rule.now now.ask.now;
+}
+
+abbrev pub readable {𝓁} : readable-given {𝓁, _}
+readable = record {
+  loop-c = λ now.
+      cond now.ended (eqb (length now.c-iterator) 0) (specs.one_line now.c-iterator)
+        ≡ specs.one_line now.ask.now;
+}
+
+abbrev pub after {𝓁} : after-given {𝓁, _}
+after = record {
+  scan = λ now. specs.after now.words.now now.rest.now ≡ specs.after now.words.now now.reply.now;
+  scan-measure = λ now. length now.rest;
+}
+
+abbrev pub before_brace {𝓁} : before_brace-given {𝓁, _}
+before_brace = record {
+  loop-c = λ now. now.words ++ specs.before_brace now.c-iterator ≡ specs.before_brace now.text.now;
+}
+
+abbrev pub show_all {𝓁} : show_all-given {𝓁, _}
+show_all = record {
+  loop-line = λ now.
+      now.to.old ++ specs.shown now.line-iterator now.reply.now
+        ≡ now.args.to.old ++ specs.shown now.rule.now now.reply.now;
+}

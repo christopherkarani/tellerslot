@@ -1,0 +1,220 @@
+-- What a rule means. This file says which requests a rule allows, what the record says, and what the agent
+-- is shown. Everything here is a function on lists of bytes. Nothing in it is ever run.
+--
+-- `given` is what the launcher hands over: one line that says who asks and when (the stamp), and then the
+-- lines of that agent's rule. `ask` is what the agent wrote, and `reply` is what the service sent back.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.teller.types use Digit, Figure, Id, IdLetter, Kind, Never, Piece, Printable, Same, UpTo
+from RattleGenerated.Prelude use None, Option, Some
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from text.TextBytes use bytes
+
+-- ---- Letters
+
+abbrev pub between : (low high c : ℕ) → Bool
+between low high c = leb low c && leb c high
+
+abbrev pub is_in : Kind → ℕ → Bool
+is_in Digit c = between 48 57 c
+is_in Figure c = between 48 57 c || (eqb c 45 || eqb c 46)
+is_in IdLetter c =
+    between 48 57 c || (between 65 90 c || (between 97 122 c || (eqb c 95 || eqb c 45)))
+is_in Printable c = between 32 126 c
+
+-- How many letters of that kind come first.
+abbrev pub run : Kind → List ℕ → ℕ
+run _ [] = 0
+run kind (c ∷ rest) = cond (is_in kind c) (suc (run kind rest)) 0
+
+-- ---- Lines
+
+-- Each line that ends, without its newline. What follows the last newline is no line.
+abbrev pub lines_after : (begun text : List ℕ) → List (List ℕ)
+lines_after _ [] = []
+lines_after begun (c ∷ rest) =
+    cond (eqb c 10) (begun ∷ lines_after [] rest) (lines_after (begun ++ [ c ]) rest)
+
+abbrev pub first_line : List (List ℕ) → List ℕ
+first_line [] = []
+first_line (first ∷ _) = first
+
+abbrev pub other_lines : List (List ℕ) → List (List ℕ)
+other_lines [] = []
+other_lines (_ ∷ rest) = rest
+
+abbrev pub stamp : (given : List ℕ) → List ℕ
+stamp given = first_line (lines_after [] given)
+
+abbrev pub rule : (given : List ℕ) → List (List ℕ)
+rule given = other_lines (lines_after [] given)
+
+-- What comes after `word`, if the text starts with it.
+abbrev pub strip : (word text : List ℕ) → Option (List ℕ)
+strip [] text = Some text
+strip (_ ∷ _) [] = None
+strip (w ∷ word) (c ∷ text) = cond (eqb w c) (strip word text) None
+
+-- ---- Numbers
+
+abbrev pub value_after : (so_far : ℕ) → List ℕ → ℕ
+value_after so_far [] = so_far
+value_after so_far (c ∷ rest) = value_after (so_far * 10 + (c - 48)) rest
+
+abbrev pub starts_well : List ℕ → Bool
+starts_well [] = false
+starts_well (c ∷ _) = between 49 57 c
+
+-- A whole number from 1 to 1,000,000,000,000,000, with nothing before or after it and no leading zero.
+abbrev pub number : List ℕ → Option ℕ
+number text =
+    let value = value_after 0 text in
+    cond (starts_well text && (eqb (run Digit text) (length text) && leb value 1_000_000_000_000_000))
+      (Some value) None
+
+-- ---- The lines that allow
+
+-- What a hole in a line stands for. `{id}` is an id, `{1..500}` a whole number from 1 to 500, `{{` a plain
+-- brace. Anything else is a mistake, and then the line allows nothing.
+abbrev pub or_never : Option ℕ → Piece
+or_never None = Never
+or_never (Some top) = UpTo top
+
+abbrev pub hole_from : Option (List ℕ) → Piece
+hole_from None = Never
+hole_from (Some digits) = or_never (number digits)
+
+abbrev pub is_id : Option (List ℕ) → Bool
+is_id (Some []) = true
+is_id _ = false
+
+abbrev pub hole : (inside : List ℕ) → Piece
+hole inside = cond (is_id (strip (bytes "id") inside)) Id (hole_from (strip (bytes "1..") inside))
+
+-- A line in pieces. `inside` is what the open hole holds so far, if one is open.
+abbrev pub pieces_after : (inside : Option (List ℕ)) → List ℕ → List Piece
+pieces_after None [] = []
+pieces_after (Some _) [] = [ Never ]
+pieces_after None (c ∷ rest) =
+    cond (eqb c 123) (pieces_after (Some []) rest) (Same c ∷ pieces_after None rest)
+pieces_after (Some []) (c ∷ rest) =
+    cond (eqb c 123) (Same 123 ∷ pieces_after None rest)
+      (cond (eqb c 125) (hole [] ∷ pieces_after None rest) (pieces_after (Some [ c ]) rest))
+pieces_after (Some (i ∷ inside)) (c ∷ rest) =
+    cond (eqb c 125) (hole (i ∷ inside) ∷ pieces_after None rest)
+      (pieces_after (Some (i ∷ inside ++ [ c ])) rest)
+
+-- What is left of the request after one piece, or nothing if the piece doesn't fit.
+abbrev pub if_within : (top : ℕ) → Option ℕ → (rest : List ℕ) → Option (List ℕ)
+if_within _ None _ = None
+if_within top (Some value) rest = cond (leb value top) (Some rest) None
+
+abbrev pub eat : Piece → (ask : List ℕ) → Option (List ℕ)
+eat (Same _) [] = None
+eat (Same own) (c ∷ rest) = cond (eqb own c) (Some rest) None
+eat Id ask = let size = run IdLetter ask in cond (eqb size 0) None (Some (drop size ask))
+eat (UpTo top) ask = let size = run Digit ask in if_within top (number (take size ask)) (drop size ask)
+eat Never _ = None
+
+abbrev pub is_newline : List ℕ → Bool
+is_newline (c ∷ []) = eqb c 10
+is_newline _ = false
+
+-- The pieces fit the whole request, one after the other, and only its newline is left.
+abbrev pub fits : List Piece → (ask : List ℕ) → Bool
+fits [] ask = is_newline ask
+fits (piece ∷ pieces) ask = elim (eat piece ask) [ Some left ↦ fits pieces left | None ↦ false ]
+
+abbrev pub fits_after : Option (List ℕ) → (ask : List ℕ) → Bool
+fits_after None _ = false
+fits_after (Some template) ask = fits (pieces_after None template) ask
+
+abbrev pub line_allows : (line ask : List ℕ) → Bool
+line_allows line ask = fits_after (strip (bytes "allow ") line) ask
+
+abbrev pub some_line_allows : (rule : List (List ℕ)) (ask : List ℕ) → Bool
+some_line_allows [] _ = false
+some_line_allows (line ∷ rest) ask = line_allows line ask || some_line_allows rest ask
+
+-- One line of plain characters that ends in its only newline.
+abbrev pub one_line : List ℕ → Bool
+one_line [] = false
+one_line (c ∷ rest) = cond (eqb c 10) (eqb (length rest) 0) (is_in Printable c && one_line rest)
+
+abbrev pub readable : (ask : List ℕ) → Bool
+readable ask = leb (length ask) 4096 && one_line ask
+
+abbrev pub allowed : (given ask : List ℕ) → Bool
+allowed given ask = readable ask && some_line_allows (rule given) ask
+
+-- ---- The three things that the program writes
+
+-- To the service: the request exactly as the agent wrote it if a line allows it, and otherwise nothing.
+abbrev pub message : (given ask : List ℕ) → List ℕ
+message given ask = cond (allowed given ask) ask []
+
+-- To the record: one line for each request.
+abbrev pub entry : (given ask : List ℕ) → List ℕ
+entry given ask =
+    stamp given
+    ++ cond (readable ask)
+      (cond (some_line_allows (rule given) ask) (bytes " allowed ") (bytes " refused ") ++ ask)
+      (bytes " unreadable\n")
+
+-- The three digits of the service's answer.
+abbrev pub status_after : Option (List ℕ) → List ℕ
+status_after (Some (a ∷ b ∷ c ∷ _)) =
+    cond (is_in Digit a && (is_in Digit b && is_in Digit c)) (bytes "status " ++ [ a, b, c, 10 ])
+      (bytes "no status\n")
+status_after _ = bytes "no status\n"
+
+abbrev pub http : List ℕ
+http = bytes "HTTP/1.1 "
+
+-- What comes after the first place where the reply has these words.
+abbrev pub after : (words reply : List ℕ) → Option (List ℕ)
+after words [] = strip words []
+after words (c ∷ rest) = elim (strip words (c ∷ rest)) [ Some left ↦ Some left | None ↦ after words rest ]
+
+abbrev pub before_brace : List ℕ → List ℕ
+before_brace [] = []
+before_brace (c ∷ rest) = cond (eqb c 123) [] (c ∷ before_brace rest)
+
+-- A `show` line repeats its own words if the reply has them. If it has a brace, it repeats the words before
+-- the brace and the number that follows them in the reply, of at most 20 characters.
+abbrev pub shown_words : (words : List ℕ) (is_number : Bool) → Option (List ℕ) → List ℕ
+shown_words _ _ None = []
+shown_words words false (Some _) = words ++ [ 10 ]
+shown_words words true (Some left) =
+    let size = run Figure left in
+    cond (eqb size 0 || ltb 20 size) [] (words ++ (take size left ++ [ 10 ]))
+
+abbrev pub shown_by : Option (List ℕ) → (reply : List ℕ) → List ℕ
+shown_by None _ = []
+shown_by (Some text) reply =
+    let words = before_brace text in
+    shown_words words (ltb (length words) (length text)) (after words reply)
+
+abbrev pub shown : (rule : List (List ℕ)) (reply : List ℕ) → List ℕ
+shown [] _ = []
+shown (line ∷ rest) reply = shown_by (strip (bytes "show ") line) reply ++ shown rest reply
+
+-- To the agent.
+abbrev pub answer : (given ask reply : List ℕ) → List ℕ
+answer given ask reply =
+    cond (readable ask)
+      (cond (some_line_allows (rule given) ask)
+        (status_after (strip http reply) ++ shown (rule given) reply)
+        (bytes "refused\n"))
+      (bytes "unreadable\n")
+
+-- ---- For the code's own contracts
+
+-- What a borrowed piece of text holds.
+abbrev pub text_of : Option (RefValue (List ℕ)) → Option (List ℕ)
+text_of None = None
+text_of (Some it) = Some it.now
