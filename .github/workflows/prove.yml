@@ -1,0 +1,22 @@
+name: prove
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y strace cmake
+      - name: Get Rattle
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/mikamika06/rattleup/4a52a8fb6d66212dd0d000d50a9e5f5e97e5d1b9/install.sh | RATTLEUP_VERSION=rattle-3237c1496 sh
+          echo "$HOME/.rattle/bin" >> "$GITHUB_PATH"
+      - name: Check the proof and build
+        run: ./build.sh
+      - run: cd gateway && cargo test --locked
+      - run: python3 check/core.py dist/tellerslot-core
+      - run: sudo python3 check/system.py dist/tellerslot-core dist
+      - run: sudo python3 check/attack.py dist/tellerslot-core dist
+      - name: Planted bugs must be refused
+        run: python3 check/bugs.py
