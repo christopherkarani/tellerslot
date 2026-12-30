@@ -21,8 +21,8 @@ Please report one privately, through "Report a vulnerability" on the repository'
 - A request that ran into a time limit may have reached the service. The log says so, but Tellerslot can't tell.
 - There is no way yet to send an `Idempotency-Key` header with a value of its own for each request.
 - If the service repeats a secret right after words that a rule shows, the agent can see its digits, full stops and minus signs.
-- Linux shows every user of a network namespace how many bytes each connection carried. An agent in the same one as the pipe can work out the length of the key, and of replies. README.md says how to keep it apart.
-- When the disk that has the log is full, nothing is sent for anyone. An agent that can write to that disk can fill it. README.md says how to keep it apart.
+- Linux shows every user of a network namespace how many bytes each connection carried. An agent in the same one as the pipe can work out the length of the key, and of replies. GUIDE.md says how to keep it apart.
+- When the disk that has the log is full, nothing is sent for anyone. An agent that can write to that disk can fill it. GUIDE.md says how to keep it apart.
 - An agent's requests run one at a time, so a slow service holds up that agent, and only that one.
 
 ## Attacks so far

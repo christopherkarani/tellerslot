@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Tellerslot as README.md says and tries it, with a stand-in for the service.
+# Installs Tellerslot as GUIDE.md says and tries it, with a stand-in for the service.
 # Only for a machine that you can throw away, with systemd and python3 and openssl. It changes the machine.
 #
 # usage: installed.sh DIST   (as root)

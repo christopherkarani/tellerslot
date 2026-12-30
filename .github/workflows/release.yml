@@ -1,0 +1,60 @@
+# For a tag such as v0.1.0: a draft release with the programs, and the demo's image for x86-64 and arm64.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: debian:12
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq git ca-certificates
+      - uses: actions/checkout@v4
+      - run: .github/release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs
+          path: |
+            dist
+            release
+            gateway/target/aarch64-unknown-linux-gnu/release/tellerslot-*
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+      - run: chmod +x dist/tellerslot-* dist/install.sh gateway/target/aarch64-unknown-linux-gnu/release/tellerslot-*
+      - name: Test what will be published
+        run: |
+          sudo apt-get update && sudo apt-get install -y strace
+          python3 check/core.py dist/tellerslot-core
+          sudo python3 check/system.py dist/tellerslot-core dist
+          sudo python3 check/attack.py dist/tellerslot-core dist
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: The demo has to work on both
+        run: |
+          for arch in amd64 arm64; do
+            IMAGE=demo-$arch demo/build.sh --platform linux/$arch --load
+            docker run --rm --platform linux/$arch demo-$arch | tee out
+            grep -q "Permission denied" out && grep -q "refused DELETE /v1/servers/103" out
+          done
+      - name: Publish the image
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}-demo
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          IMAGE=$image:${GITHUB_REF_NAME#v} demo/build.sh --platform linux/amd64,linux/arm64 -t "$image:latest" --push
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --title "$GITHUB_REF_NAME" --notes "An early release. README.md says what is proved, what is only tested, and what hasn't been done yet."

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the four programs into dist/. The core is built only if its proof checks.
-# Needs cargo, a C compiler, and rattle-run (README.md says how to get it).
+# Needs cargo, a C compiler, and rattle-run (GUIDE.md says how to get it).
 set -eu
 cd "$(dirname "$0")"
 mkdir -p dist
