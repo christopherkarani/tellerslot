@@ -1,11 +1,19 @@
 # For a tag such as v0.1.0: a release with the programs, and the demo's image for x86-64 and arm64.
 # For a change to the demo or to this: the same without publishing anything.
+# By hand, with a tag that's there already: its release again, if something went wrong.
 name: release
 on:
   push:
     tags: ["v*"]
     branches: [main]
     paths: ["demo/**", ".github/**"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A tag that is there already, such as v0.1.0
+        required: true
+env:
+  TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
 permissions:
   contents: read
 jobs:
@@ -15,6 +23,8 @@ jobs:
     steps:
       - run: apt-get update -qq && apt-get install -y -qq git ca-certificates
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - run: .github/release.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -31,6 +41,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/download-artifact@v4
         with:
           name: programs
@@ -43,6 +55,8 @@ jobs:
           sudo python3 check/attack.py dist/tellerslot-core dist
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+        id: buildx
+      - run: echo "BUILDX_BUILDER=${{ steps.buildx.outputs.name }}" >> "$GITHUB_ENV"   # without it, docker build can't do both at once
       - name: The demo has to work on both
         run: |
           for arch in amd64 arm64; do
@@ -50,16 +64,17 @@ jobs:
             docker run --rm --platform linux/$arch demo-$arch | tee out
             grep -q "Permission denied" out && grep -q "refused DELETE /v1/servers/103" out
           done
+          demo/build.sh --platform linux/amd64,linux/arm64 --output type=cacheonly
       - name: Publish the image
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.TAG != ''
         env:
           TOKEN: ${{ github.token }}
         run: |
           image=ghcr.io/${GITHUB_REPOSITORY,,}-demo
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          IMAGE=$image:${GITHUB_REF_NAME#v} demo/build.sh --platform linux/amd64,linux/arm64 -t "$image:latest" --push
+          IMAGE=$image:${TAG#v} demo/build.sh --platform linux/amd64,linux/arm64 -t "$image:latest" --push
       - name: Add the programs to the release, or draft one
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.TAG != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" release/* --clobber || gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --title "$GITHUB_REF_NAME" --notes "An early release. README.md says what is proved, what is only tested, and what hasn't been done yet."
+        run: gh release upload "$TAG" release/* --clobber || gh release create "$TAG" release/* --draft --prerelease --title "$TAG" --notes "An early release. README.md says what is proved, what is only tested, and what hasn't been done yet."
