@@ -68,7 +68,8 @@ class System:
         self.write("mock/key", key)
         self.start_mock()
         self.set_key(key)
-        self.write("etc/service", f"host api.mock.test\naddress 127.0.0.1:{self.port}\nca {self.at('mock/ca.pem')}\nheader X-Version: 7\n")
+        shutil.copyfile(self.at("mock/ca.pem"), self.at("etc/ca.pem"))
+        self.write("etc/service", f"host api.mock.test\naddress 127.0.0.1:{self.port}\nca {self.at('etc/ca.pem')}\nheader X-Version: 7\n")
         self.write("etc/agents", f"# two agents\nagent support-bot user {AGENT} rule support.rule changes {limits[0]} reads {limits[1]}\n"
                                  f"agent other-bot user {OTHER} rule other.rule changes 5 reads 5\n")
         self.write("etc/support.rule", rule)
@@ -268,6 +269,16 @@ def trouble(system):
     system.write("etc/support.rule", good.replace("5000", "10"))
     same(system.ask(REFUND % 11), "refused\n", "a changed rule holds from the next request on")
     system.write("etc/support.rule", good)
+    for name, start in (("support.rule", gate), ("agents", gate), ("service", pipe), ("ca.pem", pipe)):
+        os.chmod(system.at("etc/" + name), 0o666)
+        bad(f"others may not be able to change {name}", start, "others can change", lambda: os.chmod(system.at("etc/" + name), 0o644))
+    os.chown(system.at("etc/support.rule"), AGENT, AGENT)
+    same(system.ask(REFUND % 5), "could not finish\n", "a running gate stops using a rule that belongs to the agent")
+    os.chown(system.at("etc/support.rule"), 0, 0)
+    os.chmod(system.at("etc"), 0o777)
+    same(system.ask(REFUND % 5), "could not finish\n", "or is in a folder where the agent could replace it")
+    os.chmod(system.at("etc"), 0o755)
+    same(system.ask(REFUND % 5001), "refused\n", "and goes on once that is put right")
     text = open(system.at("etc/service")).read()
     system.write("etc/service", text.replace("api.mock.test", "wrong.mock.test"))
     system.pipe.kill(), system.pipe.wait(), system.start_pipe()
@@ -383,6 +394,7 @@ def with_many():
 
 
 if __name__ == "__main__":
+    os.umask(0o022)
     if len(sys.argv) > 3:
         for name in sys.argv[3:]:
             GROUPS[name]()

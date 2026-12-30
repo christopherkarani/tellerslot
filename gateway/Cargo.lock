@@ -292,12 +292,16 @@ dependencies = [
  "httparse",
  "libc",
  "rustls",
+ "tellerslot-rules",
  "webpki-roots",
 ]
 
 [[package]]
 name = "tellerslot-rules"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "unicode-ident"

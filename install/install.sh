@@ -5,6 +5,7 @@
 #        ./install.sh add NAME     sets up a service: asks for its host and key, and writes examples to edit
 #        ./install.sh remove NAME  stops a service, and deletes its key and settings. Its log stays
 set -eu
+umask 022
 [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 

@@ -1,6 +1,10 @@
 //! Reads a rule file to explain it: for `tellerslot-gate check`, and for the tools that `tellerslot-mcp` offers.
 //! Nothing here decides anything. The core reads the same file for itself, and only its reading counts.
 
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
 /// A part of an `allow` line's template.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Piece {
@@ -23,6 +27,21 @@ pub struct Rule {
     pub shows: Vec<String>,
     /// Why the file can't be used, each with its line's number.
     pub problems: Vec<String>,
+}
+
+/// Reads a settings file, if only root and this program's own user can have changed it.
+pub fn read_settings(path: &Path) -> io::Result<Vec<u8>> {
+    let path = path.canonicalize()?;
+    let own = unsafe { libc::geteuid() };
+    for it in path.ancestors() {
+        let about = it.metadata()?;
+        // In a folder like /tmp, others can add files but not replace this one.
+        let shared = it != path && about.mode() & libc::S_ISVTX != 0;
+        if ![0, own].contains(&about.uid()) || (about.mode() & 0o022 != 0 && !shared) {
+            return Err(io::Error::other(format!("others can change {}. Fix it with: chown root {0} && chmod go-w {0}", it.display())));
+        }
+    }
+    std::fs::read(path)
 }
 
 pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];

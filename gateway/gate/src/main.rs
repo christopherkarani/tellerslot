@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tellerslot_rules::read_settings;
 
 /// How long a core may take, which is longer than the pipe's own limit.
 const TIME: Duration = Duration::from_secs(25);
@@ -80,7 +81,8 @@ fn user_id(name: &str) -> Option<u32> {
 /// Each line is like: agent support-bot user support rule support-bot.rule changes 20 reads 1000
 fn read_agents(folder: &Path) -> Vec<Agent> {
     let path = folder.join("agents");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| stop(format!("{}: {e}", path.display())));
+    let text = read_settings(&path).unwrap_or_else(|e| stop(format!("{}: {e}", path.display())));
+    let text = String::from_utf8(text).unwrap_or_else(|e| stop(format!("agents: {e}")));
     let mut agents: Vec<Agent> = Vec::new();
     for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let words: Vec<&str> = line.split(' ').collect();
@@ -93,6 +95,9 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
         let user = user_id(user).unwrap_or_else(|| stop(format!("agents: there is no user {user}")));
         if user == 0 {
             stop("agents: root can read every key, so it can't be an agent");
+        }
+        if user == unsafe { libc::geteuid() } {
+            stop("agents: an agent can't be the gate's own user");
         }
         if agents.iter().any(|it| it.user == user || it.name == name) {
             stop(format!("agents: {name}: each agent needs a name and a user of its own"));
@@ -119,7 +124,7 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
 }
 
 fn read_rule(agent: &Agent) -> io::Result<Vec<u8>> {
-    let text = std::fs::read(&agent.rule)?;
+    let text = read_settings(&agent.rule)?;
     match tellerslot_rules::read(&text).problems.first() {
         None => Ok(text),
         Some(problem) => Err(io::Error::other(format!("{}: {problem}", agent.rule.display()))),

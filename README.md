@@ -41,6 +41,7 @@ sudo apt-get install -y gcc g++ make cmake curl git xz-utils zstd
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mikamika06/rattleup/4a52a8fb6d66212dd0d000d50a9e5f5e97e5d1b9/install.sh | RATTLEUP_VERSION=rattle-3237c1496 sh
+export PATH="$HOME/.rattle/bin:$PATH"
 ```
 
 **2. Build.** This checks the proof, and takes about a minute:

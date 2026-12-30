@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use tellerslot_rules::read_settings;
 
 /// The whole exchange has to fit in this, and the launcher waits a little longer.
 const TIME: Duration = Duration::from_secs(20);
@@ -66,7 +67,8 @@ fn read_key(path: &Path) -> String {
 
 fn read_service(folder: &Path) -> Service {
     let key = read_key(&folder.join("key"));
-    let text = std::fs::read_to_string(folder.join("service")).unwrap_or_else(|e| stop(format!("can't read service: {e}")));
+    let text = read_settings(&folder.join("service")).unwrap_or_else(|e| stop(format!("can't read service: {e}")));
+    let text = String::from_utf8(text).unwrap_or_else(|e| stop(format!("service: {e}")));
     let (mut host, mut address, mut ca) = (String::new(), String::new(), None);
     let (mut headers, mut has_auth) = (String::new(), false);
     for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
@@ -99,8 +101,8 @@ fn read_service(folder: &Path) -> Service {
     match ca {
         None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
         Some(path) => {
-            let all = CertificateDer::pem_file_iter(&path).unwrap_or_else(|e| stop(format!("ca: {e}")));
-            roots.add_parsable_certificates(all.flatten());
+            let all = read_settings(Path::new(&path)).unwrap_or_else(|e| stop(format!("ca: {e}")));
+            roots.add_parsable_certificates(CertificateDer::pem_slice_iter(&all).flatten());
         }
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
