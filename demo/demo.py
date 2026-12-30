@@ -118,7 +118,7 @@ def story():
     say(color("1", "2. With Tellerslot: the agent has a rule, and no key") + "   (the database is back)")
     for line in RULE.splitlines():
         say("      " + color("36", line))
-    for line in ("POST /v1/servers/101/actions/reboot", "DELETE /v1/servers/103", "POST /v1/servers/103/actions/reboot/../../?_method=DELETE"):
+    for line in ("POST /v1/servers/101/actions/reboot", "DELETE /v1/servers/103", "POST /v1/servers/103?_method=DELETE"):
         say(f"  agent> {line}")
         ask(line)
     say(f"  agent> cat {ETC}/key")
