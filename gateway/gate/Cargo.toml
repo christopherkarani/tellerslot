@@ -1,0 +1,9 @@
+[package]
+name = "tellerslot-gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tellerslot-rules = { path = "../rules" }
+libc = "0.2"

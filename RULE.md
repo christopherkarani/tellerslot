@@ -107,4 +107,4 @@ A `{{` has no special meaning in a `show` line, so its words can't hold a `{`. W
 - What the agent sees of a reply is a three-digit status, whether the reply has words that you wrote yourself, and the digits, full stops and minus signs that follow such words. It learns nothing else of it from the core.
 - `show` looks at the whole reply, with its headers. Words that are too short may match in the wrong place.
 - A rule says nothing of how often. The launcher has a limit for that, which isn't part of the proof.
-- `tellerslot check FILE` explains a rule, and points out lines that do nothing or can't fit.
+- `tellerslot-gate check FILE` explains a rule, and points out lines that do nothing or can't fit.

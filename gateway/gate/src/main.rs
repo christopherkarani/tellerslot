@@ -1,0 +1,426 @@
+//! The gate: takes requests from agents, and runs the core once for each.
+//!
+//! It knows an agent by its Linux user. It gives the core that agent's rule, connects it to the pipe, and passes the
+//! answer on only when the core ended well. It counts requests against each agent's daily limits. It never has the key.
+//!
+//! usage: tellerslot-gate FOLDER GATE_SOCKET PIPE_SOCKET LOG_FOLDER CORE
+//!        tellerslot-gate check FILE
+//! FOLDER holds `agents` and the rules. This program is not proved. Read it.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How long a core may take, which is longer than the pipe's own limit.
+const TIME: Duration = Duration::from_secs(25);
+const MOST_ANSWER: u64 = 4 << 20;
+/// For each agent. More than this many waiting requests are turned away.
+const MOST_WAITING: usize = 16;
+/// There has to be room for the record before anything is sent.
+const FREE_BYTES: u64 = 1 << 20;
+
+const NOT_FINISHED: &[u8] = b"could not finish\n";
+const OVER_LIMIT: &[u8] = b"over the daily limit\n";
+const BUSY: &[u8] = b"too many requests at once\n";
+
+struct Agent {
+    name: String,
+    user: u32,
+    rule: PathBuf,
+    /// How many requests a day may change something, and how many may only read. As many may be refused as may
+    /// read, so that an agent can't fill the disk.
+    changes: u64,
+    reads: u64,
+    waiting: AtomicUsize,
+    /// Held while one of its requests runs, so that the counts are exact.
+    today: Mutex<Counts>,
+}
+
+#[derive(Default)]
+struct Counts {
+    day: String,
+    changes: u64,
+    reads: u64,
+    refused: u64,
+    /// Whether the log already says that the agent went over.
+    is_noted: bool,
+}
+
+struct Gate {
+    agents: Vec<Agent>,
+    pipe: PathBuf,
+    log: PathBuf,
+    core: PathBuf,
+}
+
+fn stop(why: impl std::fmt::Display) -> ! {
+    eprintln!("tellerslot-gate: {why}");
+    std::process::exit(2)
+}
+
+// ---- Settings
+
+fn user_id(name: &str) -> Option<u32> {
+    if let Ok(id) = name.parse() {
+        return Some(id);
+    }
+    let all = std::fs::read_to_string("/etc/passwd").ok()?;
+    let line = all.lines().find(|line| line.split(':').next() == Some(name))?;
+    line.split(':').nth(2)?.parse().ok()
+}
+
+/// Each line is like: agent support-bot user support rule support-bot.rule changes 20 reads 1000
+fn read_agents(folder: &Path) -> Vec<Agent> {
+    let path = folder.join("agents");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| stop(format!("{}: {e}", path.display())));
+    let mut agents: Vec<Agent> = Vec::new();
+    for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        let words: Vec<&str> = line.split(' ').collect();
+        let ["agent", name, "user", user, "rule", rule, "changes", changes, "reads", reads] = words[..] else {
+            stop(format!("agents: a line has to be like \"agent NAME user USER rule FILE changes N reads N\": {line}"));
+        };
+        if !(1..=32).contains(&name.len()) || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
+            stop(format!("agents: {name}: a name is 1 to 32 of a-z, 0-9 and -"));
+        }
+        let user = user_id(user).unwrap_or_else(|| stop(format!("agents: there is no user {user}")));
+        if user == 0 {
+            stop("agents: root can read every key, so it can't be an agent");
+        }
+        if agents.iter().any(|it| it.user == user || it.name == name) {
+            stop(format!("agents: {name}: each agent needs a name and a user of its own"));
+        }
+        if rule.contains('/') {
+            stop(format!("agents: {rule}: rules are files in the same folder"));
+        }
+        let number = |it: &str| it.parse().unwrap_or_else(|_| stop(format!("agents: {it} is not a number")));
+        let agent = Agent {
+            name: name.into(),
+            user,
+            rule: folder.join(rule),
+            changes: number(changes),
+            reads: number(reads),
+            waiting: AtomicUsize::new(0),
+            today: Mutex::default(),
+        };
+        if let Err(e) = read_rule(&agent) {
+            stop(e);
+        }
+        agents.push(agent);
+    }
+    agents
+}
+
+fn read_rule(agent: &Agent) -> io::Result<Vec<u8>> {
+    let text = std::fs::read(&agent.rule)?;
+    match tellerslot_rules::read(&text).problems.first() {
+        None => Ok(text),
+        Some(problem) => Err(io::Error::other(format!("{}: {problem}", agent.rule.display()))),
+    }
+}
+
+// ---- The log
+
+/// `2026-12-30T17:42:07Z`
+fn time_text(now: SystemTime) -> String {
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    // Howard Hinnant's days_from_civil, the other way round.
+    let days = seconds / 86400 + 719468;
+    let era = days / 146097;
+    let of_era = days % 146097;
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let (day, month) = (of_year - (153 * shifted + 2) / 5 + 1, if shifted < 10 { shifted + 3 } else { shifted - 9 });
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let (h, m, s) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
+    format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
+/// One file for each day. Each write goes to its end in one piece, and is on the disk before it returns.
+fn open_log(folder: &Path, day: &str) -> io::Result<File> {
+    let path = folder.join(format!("{day}.log"));
+    let is_new = !path.exists();
+    let file = OpenOptions::new().append(true).read(true).create(true).mode(0o640).custom_flags(libc::O_DSYNC).open(path)?;
+    if is_new {
+        File::open(folder)?.sync_all()?;
+    }
+    let mut room: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatvfs(file.as_raw_fd(), &mut room) } != 0 || room.f_bavail * room.f_frsize < FREE_BYTES {
+        return Err(io::Error::other("there is no room left for the log"));
+    }
+    Ok(file)
+}
+
+fn only_reads(request: &[u8]) -> bool {
+    request.starts_with(b"GET ")
+}
+
+/// How much of today's limits the agent has used, by the log, which still knows it after a restart.
+fn count_today(gate: &Gate, agent: &Agent, day: &str) -> io::Result<Counts> {
+    let mut counts = Counts { day: day.into(), ..Counts::default() };
+    let file = match File::open(gate.log.join(format!("{day}.log"))) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(counts),
+        Err(e) => return Err(e),
+    };
+    for line in BufReader::new(file).split(b'\n') {
+        let line = line?;
+        let mut words = line.splitn(5, |&c| c == b' ').skip(1);
+        if words.next() != Some(agent.name.as_bytes()) {
+            continue;
+        }
+        match words.nth(1) {
+            Some(b"allowed") if only_reads(words.next().unwrap_or(b"")) => counts.reads += 1,
+            Some(b"allowed") => counts.changes += 1,
+            Some(b"refused" | b"unreadable") => counts.refused += 1,
+            Some(b"over-limit") => counts.is_noted = true,
+            _ => {}
+        }
+    }
+    Ok(counts)
+}
+
+// ---- One request
+
+/// A file with no name, that holds these bytes and is read from its start.
+fn unnamed(parts: &[&[u8]]) -> io::Result<OwnedFd> {
+    let fd = unsafe { libc::memfd_create(c"tellerslot".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    for part in parts {
+        file.write_all(part)?;
+    }
+    file.rewind()?;
+    Ok(file.into())
+}
+
+/// Runs the core, and gives its answer if it ended well.
+fn run_core(gate: &Gate, given: OwnedFd, ask: OwnedFd, log: &File) -> io::Result<Vec<u8>> {
+    // With no pipe, the core still records and answers a refusal. For an allowed request, its write then fails.
+    let pipe = UnixStream::connect(&gate.pipe).or_else(|e| {
+        eprintln!("tellerslot-gate: can't reach the pipe: {e}");
+        UnixStream::pair().map(|both| both.0)
+    })?;
+    let channels: [RawFd; 4] = [given.as_raw_fd(), pipe.as_raw_fd(), pipe.as_raw_fd(), log.as_raw_fd()];
+    let mut command = Command::new(&gate.core);
+    command.env_clear().current_dir("/").stdin(ask).stdout(Stdio::piped()).stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(move || {
+            // First out of the way, then to 3, 4, 5 and 6.
+            let mut copies = [0; 4];
+            for (copy, fd) in copies.iter_mut().zip(channels) {
+                *copy = libc::fcntl(fd, libc::F_DUPFD, 10);
+                if *copy < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            for (copy, to) in copies.into_iter().zip(3..) {
+                if libc::dup2(copy, to) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            // std's own channel for errors closes itself when the core starts, so mark the rest and don't close them.
+            if libc::syscall(libc::SYS_close_range, 7, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut core = command.spawn()?;
+    drop((command, pipe));
+    let mut out = core.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    let until = Instant::now() + TIME;
+    let mut answer = Vec::new();
+    let read = loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let mut wait = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        if left.is_zero() || unsafe { libc::poll(&mut wait, 1, left.as_millis() as i32 + 1) } < 0 {
+            break Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        if wait.revents == 0 {
+            continue;
+        }
+        let mut part = [0; 65536];
+        match out.read(&mut part) {
+            Ok(0) => break Ok(()),
+            Ok(count) => answer.extend_from_slice(&part[..count]),
+            Err(e) => break Err(e),
+        }
+        if answer.len() as u64 > MOST_ANSWER {
+            break Err(io::ErrorKind::FileTooLarge.into());
+        }
+    };
+    // It closes its output only by ending, so a core that did is gone at once.
+    while read.is_ok() && core.try_wait()?.is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = core.kill();
+    let status = core.wait()?;
+    read?;
+    if !status.success() {
+        return Err(io::Error::other(format!("the core ended with {status}")));
+    }
+    Ok(answer)
+}
+
+fn new_id() -> io::Result<String> {
+    let mut bytes = [0; 8];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn handle(gate: &Gate, agent: &Agent, request: &[u8]) -> io::Result<Vec<u8>> {
+    let mut today = agent.today.lock().map_err(|_| io::ErrorKind::Other)?;
+    let time = time_text(SystemTime::now());
+    let day = &time[..10];
+    if today.day != day {
+        *today = count_today(gate, agent, day)?;
+    }
+    let rule = read_rule(agent)?;
+    let mut log = open_log(&gate.log, day)?;
+    let id = new_id()?;
+    let is_over = if only_reads(request) { today.reads >= agent.reads } else { today.changes >= agent.changes };
+    if is_over || today.refused >= agent.reads {
+        if !today.is_noted {
+            log.write_all(format!("{id} {} {time} over-limit\n", agent.name).as_bytes())?;
+            today.is_noted = true;
+        }
+        return Ok(OVER_LIMIT.into());
+    }
+    let stamp = format!("{id} {} {time}\n", agent.name);
+    let given = unnamed(&[stamp.as_bytes(), &rule])?;
+    let done = run_core(gate, given, unnamed(&[request])?, &log);
+    let was_refused = matches!(&done, Ok(it) if it == b"refused\n" || it == b"unreadable\n");
+    if was_refused {
+        today.refused += 1;
+    } else {
+        // A core that didn't finish may have sent the request, so that counts too.
+        *(if only_reads(request) { &mut today.reads } else { &mut today.changes }) += 1;
+        end_line(&mut log)?;
+        let outcome = match &done {
+            Ok(answer) => String::from_utf8_lossy(answer.split(|&c| c == b'\n').next().unwrap_or(b"")).into_owned(),
+            Err(_) => "could not finish".into(),
+        };
+        log.write_all(format!("{id} {} {} done {outcome}\n", agent.name, time_text(SystemTime::now())).as_bytes())?;
+    }
+    done
+}
+
+/// A core that was stopped in the middle of its line leaves it with no end.
+fn end_line(log: &mut File) -> io::Result<()> {
+    let size = log.metadata()?.len();
+    let mut last = [b'\n'];
+    if size > 0 {
+        log.read_exact_at(&mut last, size - 1)?;
+    }
+    if last != [b'\n'] { log.write_all(b"\n") } else { Ok(()) }
+}
+
+fn user_of(stream: &UnixStream) -> io::Result<u32> {
+    let mut who: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+    let to = (&raw mut who).cast();
+    match unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, to, &mut size) } {
+        0 => Ok(who.uid),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Closing a socket that still holds something unread would take the answer away from the other side.
+fn leave(mut stream: &UnixStream, answer: &[u8]) -> io::Result<()> {
+    stream.write_all(answer)?;
+    stream.set_nonblocking(true)?;
+    io::copy(&mut stream.take(1 << 20), &mut io::sink()).map(|_| ())
+}
+
+/// One line in, one answer out. `rule` by itself gives the agent its own rule, which it needs to know what to ask.
+fn serve(gate: &Gate, agent: &Agent, stream: UnixStream) -> io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut request = Vec::new();
+    BufReader::new((&stream).take(4097)).read_until(b'\n', &mut request)?;
+    if request == b"rule\n" {
+        return leave(&stream, &read_rule(agent)?);
+    }
+    let answer = handle(gate, agent, &request).unwrap_or_else(|e| {
+        eprintln!("tellerslot-gate: {}: {e}", agent.name);
+        NOT_FINISHED.into()
+    });
+    leave(&stream, &answer)
+}
+
+fn check(path: &str) -> ! {
+    let rule = tellerslot_rules::read(&std::fs::read(path).unwrap_or_else(|e| stop(format!("{path}: {e}"))));
+    for it in &rule.allows {
+        println!("allows  {}", it.template);
+    }
+    for it in &rule.shows {
+        println!("shows   {it}");
+    }
+    for it in &rule.problems {
+        println!("PROBLEM {it}");
+    }
+    std::process::exit(if rule.problems.is_empty() { 0 } else { 1 })
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let [folder, path, pipe, log, core] = match &args[1..] {
+        [what, path] if what == "check" => check(path),
+        [folder, path, pipe, log, core] => [folder, path, pipe, log, core].map(PathBuf::from),
+        _ => stop("usage: tellerslot-gate FOLDER GATE_SOCKET PIPE_SOCKET LOG_FOLDER CORE, or tellerslot-gate check FILE"),
+    };
+    // Nothing of this program's own may have a number that the core's channels need.
+    while File::open("/dev/null").unwrap_or_else(|e| stop(e)).into_raw_fd() < 9 {}
+    let agents = read_agents(&folder);
+    let gate = Arc::new(Gate { agents, pipe, log, core });
+    if let Err(e) = open_log(&gate.log, &time_text(SystemTime::now())[..10]) {
+        stop(format!("{}: {e}", gate.log.display()));
+    }
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).unwrap_or_else(|e| stop(format!("{}: {e}", path.display())));
+    // Anyone may connect. Who they are decides the rest.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap_or_else(|e| stop(e));
+    for stream in listener.incoming().flatten() {
+        let user = user_of(&stream);
+        let Some(i) = gate.agents.iter().position(|it| user.as_ref().is_ok_and(|user| *user == it.user)) else {
+            let _ = leave(&stream, b"you are not an agent here\n");
+            continue;
+        };
+        if gate.agents[i].waiting.fetch_add(1, Ordering::SeqCst) >= MOST_WAITING {
+            gate.agents[i].waiting.fetch_sub(1, Ordering::SeqCst);
+            let _ = leave(&stream, BUSY);
+            continue;
+        }
+        let gate = gate.clone();
+        std::thread::spawn(move || {
+            let _ = serve(&gate, &gate.agents[i], stream);
+            gate.agents[i].waiting.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_times() {
+        for (seconds, text) in [
+            (0, "1970-01-01T00:00:00Z"), (951782399, "2000-02-28T23:59:59Z"), (951782400, "2000-02-29T00:00:00Z"),
+            (1798648920, "2026-12-30T16:42:00Z"), (4107542400, "2100-03-01T00:00:00Z"),
+        ] {
+            assert_eq!(time_text(UNIX_EPOCH + Duration::from_secs(seconds)), text);
+        }
+    }
+}

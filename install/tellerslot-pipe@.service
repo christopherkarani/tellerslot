@@ -1,0 +1,42 @@
+[Unit]
+Description=Tellerslot pipe for %i (has the key)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tellerslot-pipe
+Group=tellerslot-pipe
+ExecStart=/usr/local/lib/tellerslot/tellerslot-pipe /etc/tellerslot/%i /run/tellerslot-pipe-%i/pipe.sock
+RuntimeDirectory=tellerslot-pipe-%i
+RuntimeDirectoryMode=0750
+Restart=on-failure
+UMask=0077
+
+LimitCORE=0
+LimitMEMLOCK=infinity
+MemorySwapMax=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+InaccessiblePaths=-/var/log/tellerslot
+
+[Install]
+WantedBy=multi-user.target

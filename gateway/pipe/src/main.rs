@@ -1,0 +1,329 @@
+//! The pipe: the only part of Tellerslot that has the service's key.
+//!
+//! For each connection it reads one message that the core let through, adds the key, sends it to the one service that
+//! it is set up for, and copies the reply back. It doesn't check the rule, and it takes no decision by the key.
+//!
+//! usage: tellerslot-pipe FOLDER SOCKET
+//! FOLDER holds `service` (where to send) and `key`. This program is not proved. Read it.
+
+use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// The whole exchange has to fit in this, and the launcher waits a little longer.
+const TIME: Duration = Duration::from_secs(20);
+const MOST_REPLY: usize = 1 << 20;
+const MOST_AT_ONCE: usize = 32;
+
+struct Service {
+    host: String,
+    address: String,
+    /// Lines to add to each request, with the key in its place.
+    headers: String,
+    tls: Arc<ClientConfig>,
+}
+
+fn stop(why: impl std::fmt::Display) -> ! {
+    eprintln!("tellerslot-pipe: {why}");
+    std::process::exit(2)
+}
+
+/// Keeps the key out of crash dumps and swap, and away from debuggers of the same user.
+fn stay_private() {
+    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        if libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 || libc::setrlimit(libc::RLIMIT_CORE, &none) != 0 {
+            stop("can't turn off crash dumps");
+        }
+        // Under a limit, later allocations would fail instead.
+        let mut limit = none;
+        libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit);
+        if limit.rlim_cur != libc::RLIM_INFINITY || libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) != 0 {
+            eprintln!("tellerslot-pipe: note: can't lock memory, so the key could reach swap. Set the memlock limit to infinity");
+        }
+    }
+}
+
+fn read_key(path: &Path) -> String {
+    let about = std::fs::metadata(path).unwrap_or_else(|e| stop(format!("can't read the key: {e}")));
+    if about.permissions().mode() & 0o077 != 0 || about.uid() != unsafe { libc::geteuid() } {
+        stop("the key's file has to belong to this program's user, and be closed to all others (chmod 600)");
+    }
+    let key = std::fs::read_to_string(path).unwrap_or_else(|e| stop(format!("can't read the key: {}", e.kind())));
+    let key = key.trim_end_matches('\n').to_string();
+    if !(16..=4096).contains(&key.len()) || !key.bytes().all(|c| (33..127).contains(&c)) {
+        stop("the key has to be 16 to 4096 plain characters with no space");
+    }
+    key
+}
+
+fn read_service(folder: &Path) -> Service {
+    let key = read_key(&folder.join("key"));
+    let text = std::fs::read_to_string(folder.join("service")).unwrap_or_else(|e| stop(format!("can't read service: {e}")));
+    let (mut host, mut address, mut ca) = (String::new(), String::new(), None);
+    let (mut headers, mut has_auth) = (String::new(), false);
+    for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        match line.split_once(' ') {
+            Some(("host", it)) => host = it.into(),
+            Some(("address", it)) => address = it.into(),
+            Some(("ca", it)) => ca = Some(it.to_string()),
+            Some(("header", it)) => {
+                let is_plain = it.bytes().all(|c| (32..127).contains(&c));
+                let name = it.split_once(": ").map_or("", |it| it.0);
+                if !is_plain || name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+                    stop("a header line has to be like: header Name: value");
+                }
+                has_auth |= it.contains("{key}");
+                headers += &format!("{}\r\n", it.replace("{key}", &key));
+            }
+            _ => stop(format!("service: can't read the line that starts with \"{}\"", line.split(' ').next().unwrap_or(""))),
+        }
+    }
+    if !has_auth {
+        headers += &format!("Authorization: Bearer {key}\r\n");
+    }
+    if host.is_empty() || !host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-') {
+        stop("service needs a line like: host api.example.com");
+    }
+    if address.is_empty() {
+        address = format!("{host}:443");
+    }
+    let mut roots = RootCertStore::empty();
+    match ca {
+        None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+        Some(path) => {
+            let all = CertificateDer::pem_file_iter(&path).unwrap_or_else(|e| stop(format!("ca: {e}")));
+            roots.add_parsable_certificates(all.flatten());
+        }
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap_or_else(|e| stop(e))
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Service { host, address, headers, tls: Arc::new(tls) }
+}
+
+/// A socket on which no single wait goes past the deadline.
+struct Timed {
+    socket: TcpStream,
+    until: Instant,
+}
+
+impl Timed {
+    fn left(&self) -> io::Result<Option<Duration>> {
+        match self.until.checked_duration_since(Instant::now()) {
+            Some(left) if !left.is_zero() => Ok(Some(left)),
+            _ => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.socket.set_read_timeout(self.left()?)?;
+        self.socket.read(buffer)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.socket.set_write_timeout(self.left()?)?;
+        self.socket.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+/// The core's message is `METHOD PATH` or `METHOD PATH BODY`. The checks here can't fail for a rule that
+/// `tellerslot-gate check` accepts. They keep a mistaken rule from sending something that isn't one request.
+fn request_for(service: &Service, message: &str) -> Option<String> {
+    let mut words = message.splitn(3, ' ');
+    let (method, path, body) = (words.next()?, words.next()?, words.next().unwrap_or(""));
+    let is_plain = message.bytes().all(|c| (32..127).contains(&c));
+    if !is_plain || !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method) || !path.starts_with('/') || path.contains('#') {
+        return None;
+    }
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: tellerslot\r\nAccept: application/json\r\nConnection: close\r\n{}",
+        service.host, service.headers
+    );
+    if method != "GET" {
+        let kind = if body.starts_with(['{', '[']) { "application/json" } else { "application/x-www-form-urlencoded" };
+        if !body.is_empty() {
+            request += &format!("Content-Type: {kind}\r\n");
+        }
+        request += &format!("Content-Length: {}\r\n", body.len());
+    }
+    Some(request + "\r\n" + body)
+}
+
+/// How the end of the reply's body is known.
+enum Ends {
+    After(usize),
+    InChunks,
+    WithTheConnection,
+}
+
+/// Reads one reply, and gives its head and body as if the body had been sent in one piece.
+fn read_reply(from: &mut impl Read) -> io::Result<Vec<u8>> {
+    let bad = || io::Error::from(io::ErrorKind::InvalidData);
+    let mut from = BufReader::new(from.take(MOST_REPLY as u64));
+    loop {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            if from.read_until(b'\n', &mut head)? == 0 {
+                return Err(bad());
+            }
+        }
+        let mut headers = [httparse::EMPTY_HEADER; 128];
+        let mut parsed = httparse::Response::new(&mut headers);
+        parsed.parse(&head).map_err(|_| bad())?;
+        let code = parsed.code.ok_or_else(bad)?;
+        let value_of = |name: &str| parsed.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value);
+        let ends = if code == 204 || code == 304 {
+            Ends::After(0)
+        } else if let Some(how) = value_of("transfer-encoding") {
+            if !how.eq_ignore_ascii_case(b"chunked") {
+                return Err(bad());
+            }
+            Ends::InChunks
+        } else if let Some(size) = value_of("content-length") {
+            Ends::After(std::str::from_utf8(size).ok().and_then(|it| it.trim().parse().ok()).ok_or_else(bad)?)
+        } else {
+            Ends::WithTheConnection
+        };
+        if (100..200).contains(&code) {
+            continue;
+        }
+        match ends {
+            Ends::After(size) => {
+                let start = head.len();
+                (&mut from).take(size as u64).read_to_end(&mut head)?;
+                if head.len() - start != size {
+                    return Err(bad());
+                }
+            }
+            Ends::WithTheConnection => {
+                from.read_to_end(&mut head)?;
+            }
+            Ends::InChunks => loop {
+                let mut line = String::new();
+                from.read_line(&mut line)?;
+                let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| bad())?;
+                if size == 0 {
+                    break;
+                }
+                let start = head.len();
+                (&mut from).take(size as u64).read_to_end(&mut head)?;
+                let mut end = [0; 2];
+                from.read_exact(&mut end)?;
+                if head.len() - start != size || &end != b"\r\n" {
+                    return Err(bad());
+                }
+            },
+        }
+        return Ok(head);
+    }
+}
+
+fn exchange(service: &Service, request: &str) -> io::Result<Vec<u8>> {
+    let until = Instant::now() + TIME;
+    let mut last = io::Error::from(io::ErrorKind::NotFound);
+    let mut socket = None;
+    for address in service.address.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
+            Ok(it) => {
+                socket = Some(it);
+                break;
+            }
+            Err(e) => last = e,
+        }
+    }
+    let socket = socket.ok_or(last)?;
+    socket.set_nodelay(true)?;
+    let name = ServerName::try_from(service.host.clone()).map_err(io::Error::other)?;
+    let tls = ClientConnection::new(service.tls.clone(), name).map_err(io::Error::other)?;
+    let mut stream = StreamOwned::new(tls, Timed { socket, until });
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+    read_reply(&mut stream)
+}
+
+/// Any failure looks the same to the core: a reply that is empty. It is never sent again, since it may have arrived.
+fn serve(service: &Service, mut core: UnixStream) -> io::Result<()> {
+    core.set_read_timeout(Some(TIME))?;
+    core.set_write_timeout(Some(TIME))?;
+    let mut message = String::new();
+    BufReader::new((&core).take(4097)).read_line(&mut message)?;
+    // The core was stopped, or had nothing to send.
+    let Some(message) = message.strip_suffix('\n') else { return Ok(()) };
+    let Some(request) = request_for(service, message) else {
+        eprintln!("tellerslot-pipe: the rule let through something that isn't a request. Run tellerslot-gate check on it");
+        return Ok(());
+    };
+    match exchange(service, &request) {
+        Ok(reply) => core.write_all(&reply),
+        Err(e) => {
+            // rustls and std never put what was sent into an error.
+            eprintln!("tellerslot-pipe: no reply from {}: {e}", service.host);
+            Ok(())
+        }
+    }
+}
+
+fn main() {
+    stay_private();
+    let args: Vec<String> = std::env::args().collect();
+    let [_, folder, path] = &args[..] else { stop("usage: tellerslot-pipe FOLDER SOCKET") };
+    let service: &'static Service = Box::leak(Box::new(read_service(Path::new(folder))));
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path).unwrap_or_else(|e| stop(format!("{path}: {e}")));
+    // Only its group may connect. The launcher is in it, and the agents aren't.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660)).unwrap_or_else(|e| stop(e));
+    static OPEN: AtomicUsize = AtomicUsize::new(0);
+    for core in listener.incoming().flatten() {
+        if OPEN.fetch_add(1, Ordering::SeqCst) >= MOST_AT_ONCE {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        std::thread::spawn(move || {
+            let _ = serve(service, core);
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(text: &str) -> Option<String> {
+        read_reply(&mut text.as_bytes()).ok().map(|it| String::from_utf8(it).unwrap())
+    }
+
+    #[test]
+    fn reads_every_kind_of_body() {
+        let by = |head: &str, body: &str| reply(&format!("HTTP/1.1 200 OK\r\n{head}\r\n{body}")).map(|it| it.split("\r\n\r\n").nth(1).unwrap().to_string());
+        assert_eq!(by("Content-Length: 5\r\n", "hello, more").unwrap(), "hello");
+        assert_eq!(by("", "to the end").unwrap(), "to the end");
+        assert_eq!(by("Transfer-Encoding: chunked\r\n", "3;x=1\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n").unwrap(), "abc0123456789");
+        assert_eq!(by("Content-Length: 50\r\n", "cut short"), None);
+        assert_eq!(by("Transfer-Encoding: chunked\r\n", "3\r\nabc\r\n"), None);
+        assert_eq!(by("Transfer-Encoding: chunked\r\n", "3\r\nabcd\r\n0\r\n\r\n"), None);
+        assert_eq!(by("Transfer-Encoding: gzip\r\n", "abc"), None);
+        assert_eq!(by("Content-Length: x\r\n", "abc"), None);
+        assert_eq!(reply("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n").unwrap(), "HTTP/1.1 204 No Content\r\n\r\n");
+        assert_eq!(reply("nonsense"), None);
+        assert_eq!(reply(""), None);
+    }
+}

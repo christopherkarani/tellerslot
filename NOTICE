@@ -1,0 +1,5 @@
+Tellerslot
+
+The core is written in Rattle, and some of its proofs follow the structure of the `cat` example program in the Rattle
+repository (Copyright 2026 Anthropic PBC, Apache License 2.0). The built core contains parts of Rattle's standard library,
+under the same licence.

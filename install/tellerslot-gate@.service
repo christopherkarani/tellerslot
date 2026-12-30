@@ -1,0 +1,42 @@
+[Unit]
+Description=Tellerslot gate for %i
+After=tellerslot-pipe@%i.service
+Wants=tellerslot-pipe@%i.service
+
+[Service]
+User=tellerslot-gate
+Group=tellerslot-gate
+SupplementaryGroups=tellerslot-pipe
+ExecStart=/usr/local/lib/tellerslot/tellerslot-gate /etc/tellerslot/%i /run/tellerslot-%i/gate.sock /run/tellerslot-pipe-%i/pipe.sock /var/log/tellerslot/%i /usr/local/lib/tellerslot/tellerslot-core
+RuntimeDirectory=tellerslot-%i
+RuntimeDirectoryMode=0755
+LogsDirectory=tellerslot/%i
+LogsDirectoryMode=0750
+Restart=on-failure
+
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# It has no business on the network.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
