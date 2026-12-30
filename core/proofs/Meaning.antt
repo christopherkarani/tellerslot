@@ -1,0 +1,176 @@
+-- What an allowed request looks like, said a second way: as pieces of text set side by side. It would fail
+-- if the walk in `specs/Rule.antt` let through a request that its line doesn't describe.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.teller.specs use allowed, eat, fits, hole, if_within, is_in, is_newline, line_allows, message,
+    number, pieces_after, readable, rule, run, some_line_allows, strip
+from Rattle.teller.types use Digit, Id, IdLetter, Kind, Never, Piece, Same, UpTo
+from RattleGenerated.Prelude use None, Option, Some
+from native.Bool use eqb, leb
+from native.List use drop, length, take, take-append-drop
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from RattleGenerated.Prelude use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+-- The texts that a piece stands for.
+abbrev pub StandsFor : Piece → (text : List ℕ) → Type 0
+StandsFor (Same c) text = text ≡ [ c ]
+StandsFor Id text = (0 < length text) × (run IdLetter text ≡ length text)
+StandsFor (UpTo top) text = (value : ℕ) × (number text ≡ Some value) × (value ≤ top)
+StandsFor Never _ = ⊥
+
+abbrev pub SideBySide : List Piece → (ask : List ℕ) → Type 0
+SideBySide [] ask = ask ≡ [ 10 ]
+SideBySide (piece ∷ pieces) ask =
+    (text : List ℕ) × (rest : List ℕ) × (text ++ rest ≡ ask) × StandsFor piece text × SideBySide pieces rest
+
+-- The first letters of a kind are all of that kind.
+all_of_run : (kind : Kind) (text : List ℕ)
+    → (run kind (take (run kind text) text) ≡ run kind text) × (length (take (run kind text) text) ≡ run kind text)
+all_of_run _ [] = (refl, refl)
+all_of_run kind (c ∷ rest) = by_first (all_of_run kind rest) (is_in kind c) refl
+  where
+    by_first :
+        (run kind (take (run kind rest) rest) ≡ run kind rest) × (length (take (run kind rest) rest) ≡ run kind rest)
+        → (b : Bool) → is_in kind c ≡ b
+        → (run kind (take (run kind (c ∷ rest)) (c ∷ rest)) ≡ run kind (c ∷ rest))
+          × (length (take (run kind (c ∷ rest)) (c ∷ rest)) ≡ run kind (c ∷ rest))
+    by_first (same, long) true is = rw is (rw is (ap suc same), ap suc long)
+    by_first _ false is = rw is (refl, refl)
+
+newline : (ask : List ℕ) → is_newline ask ≡ true → ask ≡ [ 10 ]
+newline [] no_line = absurd (false≢true no_line)
+newline (c ∷ []) is = let same : c ≡ 10 = grind in ap (λ n. [ n ]) same
+newline (_ ∷ _ ∷ _) more = absurd (false≢true more)
+
+eaten : (piece : Piece) (ask left : List ℕ) → eat piece ask ≡ Some left
+    → (text : List ℕ) × (text ++ left ≡ ask) × StandsFor piece text
+eaten (Same _) [] _ is = absurd (cc only is)
+eaten (Same own) (c ∷ rest) left is = by_first (eqb own c) refl
+  where
+    by_first : (b : Bool) → eqb own c ≡ b
+        → (text : List ℕ) × (text ++ left ≡ c ∷ rest) × (text ≡ [ own ])
+    by_first true same = let equal : own ≡ c = grind in
+        let kept : rest ≡ left = grind in
+        ([ own ], (λ i. equal i ∷ sym kept i), refl)
+    by_first false other = absurd (cc only (is, (rw other at is)))
+eaten Id ask left is = by_size (run IdLetter ask) refl
+  where
+    by_size : (size : ℕ) → run IdLetter ask ≡ size
+        → (text : List ℕ) × (text ++ left ≡ ask) × ((0 < length text) × (run IdLetter text ≡ length text))
+    by_size zero none = absurd (cc only (is, (rw none at is)))
+    by_size (suc more) some =
+        let size = run IdLetter ask in
+        let not_none : eqb (suc more) 0 ≡ false = grind_qf in
+        let taken : (Some (drop (suc more) ask) ≡ Some left) = rw not_none at (rw some at is) in
+        let kept : drop size ask ≡ left = ap (λ n. drop n ask) some ∙ cc only taken in
+        let (same, long) = all_of_run IdLetter ask in
+        (take size ask, ap (take size ask ++◌) (sym kept) ∙ take-append-drop size ask,
+          (omega only (long, some), same ∙ sym long))
+eaten (UpTo top) ask left is = by_number (number (take (run Digit ask) ask)) refl
+  where
+    by_number : (it : Option ℕ) → number (take (run Digit ask) ask) ≡ it
+        → (text : List ℕ) × (text ++ left ≡ ask) × ((value : ℕ) × (number text ≡ Some value) × (value ≤ top))
+    by_number None no_number = absurd (cc only (rw no_number at is))
+    by_number (Some value) a_number = by_size (leb value top) refl
+      where
+        by_size : (b : Bool) → leb value top ≡ b
+            → (text : List ℕ) × (text ++ left ≡ ask) × ((value : ℕ) × (number text ≡ Some value) × (value ≤ top))
+        by_size false over = absurd (cc only (rw over at (rw a_number at is)))
+        by_size true within =
+            let size = run Digit ask in
+            let kept : drop size ask ≡ left = cc only (rw within at (rw a_number at is)) in
+            (take size ask, ap (take size ask ++◌) (sym kept) ∙ take-append-drop size ask,
+              (value, a_number, grind))
+eaten Never _ _ is = absurd (cc only is)
+
+pub side_by_side : (pieces : List Piece) (ask : List ℕ) → fits pieces ask ≡ true → SideBySide pieces ask
+side_by_side [] ask is = newline ask is
+side_by_side (piece ∷ pieces) ask is = by_eating (side_by_side pieces) (eat piece ask) refl
+  where
+    by_eating : ((rest : List ℕ) → fits pieces rest ≡ true → SideBySide pieces rest)
+        → (it : Option (List ℕ)) → eat piece ask ≡ it → SideBySide (piece ∷ pieces) ask
+    by_eating _ None nothing = absurd (false≢true (rw nothing at is))
+    by_eating further (Some left) some =
+        let (text, joins, stands) = eaten piece ask left some in
+        (text, left, joins, stands, further left (rw some at is))
+
+-- One of the rule's lines is "allow " and a template, and the request is that template filled in.
+abbrev pub IsAllowedBy : (rule : List (List ℕ)) (ask : List ℕ) → Type 0
+IsAllowedBy [] _ = ⊥
+IsAllowedBy (line ∷ rest) ask =
+    ((template : List ℕ) × (bytes "allow " ++ template ≡ line) × SideBySide (pieces_after None template) ask)
+    ⊎ IsAllowedBy rest ask
+
+stripped : (word text rest : List ℕ) → strip word text ≡ Some rest → word ++ rest ≡ text
+stripped [] text rest is = sym (cc only is)
+stripped (_ ∷ _) [] _ is = absurd (cc only is)
+stripped (w ∷ word) (c ∷ text) rest is = by_first (stripped word text rest) (eqb w c) refl
+  where
+    by_first : (strip word text ≡ Some rest → word ++ rest ≡ text) → (b : Bool) → eqb w c ≡ b
+        → w ∷ word ++ rest ≡ c ∷ text
+    by_first further true same =
+        let equal : w ≡ c = grind in
+        let more = further (rw same at is) in
+        λ i. equal i ∷ more i
+    by_first _ false other = absurd (cc only (rw other at is))
+
+pub by_a_line : (rule : List (List ℕ)) (ask : List ℕ) → some_line_allows rule ask ≡ true → IsAllowedBy rule ask
+by_a_line [] _ is = absurd (false≢true is)
+by_a_line (line ∷ rest) ask is = by_line (by_a_line rest ask) (line_allows line ask) refl
+  where
+    this_line : (it : Option (List ℕ)) → strip (bytes "allow ") line ≡ it → line_allows line ask ≡ true
+        → (template : List ℕ) × (bytes "allow " ++ template ≡ line) × SideBySide (pieces_after None template) ask
+    this_line None other holds = absurd (false≢true (rw other at holds))
+    this_line (Some template) starts holds =
+        (template, stripped (bytes "allow ") line template starts,
+          side_by_side (pieces_after None template) ask (rw starts at holds))
+
+    by_line : (some_line_allows rest ask ≡ true → IsAllowedBy rest ask) → (b : Bool) → line_allows line ask ≡ b
+        → IsAllowedBy (line ∷ rest) ask
+    by_line _ true holds = inl (this_line (strip (bytes "allow ") line) refl holds)
+    by_line further false not_this = inr (further (rw not_this at is))
+
+-- So whatever is sent is described by a line of the rule.
+pub sent_only_if_allowed : (given ask : List ℕ) → message given ask ≢ [] → IsAllowedBy (rule given) ask
+sent_only_if_allowed given ask something = by_answer (readable ask) (some_line_allows (rule given) ask) refl refl
+  where
+    by_answer : (a b : Bool) → readable ask ≡ a → some_line_allows (rule given) ask ≡ b → IsAllowedBy (rule given) ask
+    by_answer true true _ holds = by_a_line (rule given) ask holds
+    by_answer false _ is _ = absurd (something (rw is refl))
+    by_answer true false is isnt = absurd (something (rw (is, isnt) refl))
+
+-- ---- One rule, spelled out
+
+letters : (word : List ℕ) (pieces : List Piece) (ask : List ℕ) → SideBySide (map Same word ++ pieces) ask
+    → (rest : List ℕ) × (word ++ rest ≡ ask) × SideBySide pieces rest
+letters [] _ ask is = (ask, refl, is)
+letters (c ∷ word) pieces ask (text, left, joins, is_c, more) =
+    let (rest, joined, last) = letters word pieces left more in
+    (rest, (λ i. c ∷ joined i) ∙ ap (◌++ left) (sym is_c) ∙ joins, last)
+
+abbrev pub refund_line : List ℕ
+refund_line = bytes "allow POST /v1/refunds payment_intent={id}&amount={1..5000}"
+
+-- Whoever writes the request, a refund that this line lets through is of one payment and of at most 5000.
+pub refund_is_within : (ask : List ℕ) → line_allows refund_line ask ≡ true
+    → (payment : List ℕ) × (amount : List ℕ) × (value : ℕ)
+      × (bytes "POST /v1/refunds payment_intent=" ++ (payment ++ (bytes "&amount=" ++ (amount ++ [ 10 ]))) ≡ ask)
+      × (run IdLetter payment ≡ length payment) × (number amount ≡ Some value) × (value ≤ 5000)
+refund_is_within ask is =
+    let amount_part = map Same (bytes "&amount=") ++ [ UpTo 5000 ] in
+    let (after_words, words, (payment, after_payment, payment_joins, (_, letters_only), more)) =
+      letters (bytes "POST /v1/refunds payment_intent=") (Id ∷ amount_part) ask
+        (side_by_side (map Same (bytes "POST /v1/refunds payment_intent=") ++ Id ∷ amount_part) ask is) in
+    let (after_and, and_amount, (amount, after_amount, amount_joins, (value, is_number, within), last)) =
+      letters (bytes "&amount=") [ UpTo 5000 ] after_payment more in
+    (payment, amount, value,
+      ap (λ it. bytes "POST /v1/refunds payment_intent=" ++ (payment ++ (bytes "&amount=" ++ (amount ++ it)))) (sym last)
+        ∙ ap (λ it. bytes "POST /v1/refunds payment_intent=" ++ (payment ++ (bytes "&amount=" ++ it))) amount_joins
+        ∙ ap (λ it. bytes "POST /v1/refunds payment_intent=" ++ (payment ++ it)) and_amount
+        ∙ ap (bytes "POST /v1/refunds payment_intent=" ++◌) payment_joins
+        ∙ words,
+      letters_only, is_number, within)

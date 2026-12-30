@@ -1,0 +1,77 @@
+-- What follows from the contract, with no program in sight.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.std.specs.System.Io use Exchange, Reads, bytes_in, bytes_out
+from Rattle.teller.crate.proofs.Meaning use IsAllowedBy, sent_only_if_allowed
+from Rattle.teller.specs use Exits, Finished, Guarded, StoppedBy, answer, is_ours, message, rule
+from RattleLanguage.Options use all
+from native.Bool use eqb
+from std.Bool use Bool, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Take any two runs that ended with status 0, on machines where the service has different keys. If the
+-- launcher gave the same, the agent asked the same and the service replied the same, then the agent was
+-- told the same, whole, in both.
+pub same_answer : (one other : List Exchange) → Exits 0 one → Exits 0 other
+    → bytes_in 3 one ≡ bytes_in 3 other
+    → bytes_in 0 one ≡ bytes_in 0 other
+    → bytes_in 5 one ≡ bytes_in 5 other
+    → bytes_out 1 one ≡ bytes_out 1 other
+same_answer _ _ (inr (is_one, _)) _ _ _ _ = absurd (omega only is_one)
+same_answer _ _ (inl _) (inr (is_one, _)) _ _ _ = absurd (omega only is_one)
+same_answer one other (inl (_, a)) (inl (_, b)) same_given same_ask same_reply =
+    a.answer_is ∙ (λ i. answer (same_given i) (same_ask i) (same_reply i)) ∙ sym b.answer_is
+
+-- So if an answer is missing or different, one of the two stopped right after a call that failed.
+pub or_a_call_failed : (one other : List Exchange) (status status-other : ℕ)
+    → Exits status one → Exits status-other other
+    → bytes_in 3 one ≡ bytes_in 3 other
+    → bytes_in 0 one ≡ bytes_in 0 other
+    → bytes_in 5 one ≡ bytes_in 5 other
+    → (bytes_out 1 one ≡ bytes_out 1 other) ⊎ (StoppedBy one ⊎ StoppedBy other)
+or_a_call_failed _ _ _ _ (inr (_, stopped)) _ _ _ _ = inr (inl stopped)
+or_a_call_failed _ _ _ _ (inl _) (inr (_, stopped)) _ _ _ = inr (inr stopped)
+or_a_call_failed one other _ _ (inl (_, a)) (inl (_, b)) same_given same_ask same_reply =
+    inl (a.answer_is ∙ (λ i. answer (same_given i) (same_ask i) (same_reply i)) ∙ sym b.answer_is)
+
+nothing_before : (a b : List ℕ) → a ++ b ≡ [] → a ≡ []
+nothing_before [] _ _ = refl
+nothing_before (_ ∷ _) _ is = absurd (cc only is)
+
+-- At every moment of every run: if a single byte has gone to the pipe, a line of the rule describes the
+-- whole request, and the whole line is already in the record.
+pub nothing_leaves_unless_allowed : (calls : List Exchange) → Guarded calls → bytes_out 4 calls ≢ []
+    → IsAllowedBy (rule (bytes_in 3 calls)) (bytes_in 0 calls)
+nothing_leaves_unless_allowed calls claim something =
+    sent_only_if_allowed (bytes_in 3 calls) (bytes_in 0 calls)
+      λ no_message. something (nothing_before (bytes_out 4 calls) claim.left_to_send (claim.message_is ∙ no_message))
+
+both : (a : Bool) {b : Bool} → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true holds = (refl, holds)
+both false holds = absurd (false≢true holds)
+
+last_passes : (test : Exchange → Bool) (calls : List Exchange) (call : Exchange)
+    → all test (calls ++ [ call ]) ≡ true → test call ≡ true
+last_passes test [] call passes = (both (test call) passes).0
+last_passes test (first ∷ rest) call passes = last_passes test rest call (both (test first) passes).1
+
+-- A program that reads any channel but 3, 0 and 5, once, can't meet the contract. No later call mends it.
+pub reads_nothing_else : {file size : ℕ} {before after : List Exchange} → Reads file size before after
+    → eqb file 3 || (eqb file 0 || (eqb file 5 || false)) ≡ false → ¬ Guarded after
+reads_nothing_else {file} {size} {before} {after} it is_other so_far =
+    let passes : is_ours it.call ≡ true =
+      last_passes is_ours before it.call (ap (all is_ours) it.is_next ∙ so_far.nothing_else) in
+    let as_read : is_ours it.call ≡ eqb file 3 || (eqb file 0 || (eqb file 5 || false)) =
+      (λ i. is_ours (record it.call {
+        request = record it.call.request { name = it.name i; arguments = it.arguments i }; }))
+      ∙ part size it.not_empty in
+    false≢true (sym is_other ∙ sym as_read ∙ passes)
+  where
+    part : (size : ℕ) → 0 < size
+        → is_ours (record it.call {
+            request = record it.call.request { name = "read"; arguments = [ file, size ] }; })
+          ≡ eqb file 3 || (eqb file 0 || (eqb file 5 || false))
+    part zero positive = absurd (omega only positive)
+    part (suc _) _ = refl

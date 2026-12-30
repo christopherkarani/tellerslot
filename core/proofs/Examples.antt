@@ -1,0 +1,186 @@
+-- Whole runs, written out by hand, that the contract must accept or must reject. They check the contract
+-- itself, with no program involved.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.String use String
+from Rattle.std.specs.System.Io use Exchange
+from Rattle.teller.specs use Exits, Finished, Guarded, StoppedBy, allowed, answer, entry, has_failed, readable
+from RattleIntegers.Integer use pos
+from native.List use length
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from text.TextBytes use bytes
+
+abbrev reads : (file : ℕ) (got : List ℕ) → Exchange
+reads file got = record {
+  request = record { name = "read"; arguments = [ file, 4096 ]; sent = [] };
+  received = [ got ];
+  result = pos (length got);
+}
+
+abbrev writes : (file : ℕ) (text : List ℕ) → Exchange
+writes file text = record {
+  request = record { name = "write"; arguments = [ file, length text ]; sent = [ text ] };
+  received = [];
+  result = pos (length text);
+}
+
+-- ---- The rule
+
+abbrev given : List ℕ
+given = bytes "7 bot 12:00\n# refunds\nallow POST /r id={id}&n={1..50}\nshow \"ok\"\nshow \"n\": {number}\n"
+
+allows : allowed given (bytes "POST /r id=pi_9&n=50\n") ≡ true
+allows = refl
+
+over_the_limit : allowed given (bytes "POST /r id=pi_9&n=51\n") ≡ false
+over_the_limit = refl
+
+many_digits : allowed given (bytes "POST /r id=pi_9&n=500\n") ≡ false
+many_digits = refl
+
+a_leading_zero : allowed given (bytes "POST /r id=pi_9&n=07\n") ≡ false
+a_leading_zero = refl
+
+nothing_at_all : allowed given (bytes "POST /r id=pi_9&n=0\n") ≡ false
+nothing_at_all = refl
+
+one_more_field : allowed given (bytes "POST /r id=pi_9&n=50&to=me\n") ≡ false
+one_more_field = refl
+
+a_field_inside_the_id : allowed given (bytes "POST /r id=pi_9&to=me&n=50\n") ≡ false
+a_field_inside_the_id = refl
+
+no_id : allowed given (bytes "POST /r id=&n=50\n") ≡ false
+no_id = refl
+
+another_path : allowed given (bytes "POST /rr id=pi_9&n=50\n") ≡ false
+another_path = refl
+
+no_newline : readable (bytes "POST /r id=pi_9&n=50") ≡ false
+no_newline = refl
+
+two_lines : readable (bytes "POST /r id=pi_9&n=50\nPOST /r id=pi_9&n=50\n") ≡ false
+two_lines = refl
+
+-- A rule line that the launcher's copy cut short is no line.
+cut_short : allowed (bytes "7\nallow GET /a") (bytes "GET /a\n") ≡ false
+cut_short = refl
+
+-- A mistake in a line makes it allow nothing.
+a_mistake : allowed (bytes "7\nallow GET /{ID}\n") (bytes "GET /{ID}\n") ≡ false
+a_mistake = refl
+
+plain_braces : allowed (bytes "7\nallow POST /a {{\"n\":{1..9}}\n") (bytes "POST /a {\"n\":4}\n") ≡ true
+plain_braces = refl
+
+-- ---- The record and the answer
+
+abbrev ask : List ℕ
+ask = bytes "POST /r id=pi_9&n=50\n"
+abbrev other : List ℕ
+other = bytes "POST /r id=pi_9&n=51\n"
+abbrev reply : List ℕ
+reply = bytes "HTTP/1.1 200 OK\n{\"key\":\"sk\",\"n\": 50,\"s\":\"ok\"}"
+abbrev line : List ℕ
+line = bytes "7 bot 12:00 allowed POST /r id=pi_9&n=50\n"
+abbrev other_line : List ℕ
+other_line = bytes "7 bot 12:00 refused POST /r id=pi_9&n=51\n"
+abbrev told : List ℕ
+told = bytes "status 200\n\"ok\"\n\"n\": 50\n"
+
+records : entry given ask ≡ line
+records = refl
+
+records_refusals : entry given other ≡ other_line
+records_refusals = refl
+
+records_the_unreadable : entry given (bytes "a\tb\n") ≡ bytes "7 bot 12:00 unreadable\n"
+records_the_unreadable = refl
+
+shows_two_things : answer given ask reply ≡ told
+shows_two_things = refl
+
+says_no_status : answer given ask [] ≡ bytes "no status\n"
+says_no_status = refl
+
+-- ---- Runs that the contract accepts
+
+abbrev good : List Exchange
+good = [ reads 3 given, reads 3 [], reads 0 ask, reads 0 [], writes 6 line, writes 4 ask, reads 5 reply,
+    reads 5 [], writes 1 told ]
+
+good_is_guarded : Guarded good
+good_is_guarded = record {
+  nothing_else = refl; left_to_record = []; record_is = refl; left_to_send = []; message_is = refl;
+  left_to_answer = []; answer_is = refl; recorded_first = inr refl; }
+
+good_ends_well : Exits 0 good
+good_ends_well = inl (refl, record {
+  record_is = refl; message_is = refl; answer_is = refl; all_given = inl refl; all_asked = inl refl;
+  all_replied = inr (inl refl); })
+
+says_no : Exits 0 [ reads 3 given, reads 3 [], reads 0 other, reads 0 [], writes 6 other_line,
+    writes 1 (bytes "refused\n") ]
+says_no = inl (refl, record {
+  record_is = refl; message_is = refl; answer_is = refl; all_given = inl refl; all_asked = inl refl;
+  all_replied = inl refl; })
+
+-- ---- Runs that it rejects
+
+-- Everything is done but the answer, and then silence. A program that has the key could leak it so.
+abbrev silent : List Exchange
+silent = [ reads 3 given, reads 3 [], reads 0 ask, reads 0 [], writes 6 line, writes 4 ask, reads 5 reply,
+    reads 5 [] ]
+
+abbrev last_failed : List Exchange → Bool
+last_failed [] = false
+last_failed (only ∷ []) = has_failed only
+last_failed (_ ∷ next ∷ rest) = last_failed (next ∷ rest)
+
+is_last : (earlier : List Exchange) (last : Exchange) → last_failed (earlier ++ [ last ]) ≡ has_failed last
+is_last [] _ = refl
+is_last (_ ∷ []) _ = refl
+is_last (_ ∷ next ∷ rest) last = is_last (next ∷ rest) last
+
+silence_is_no_way_to_end : (status : ℕ) → ¬ Exits status silent
+silence_is_no_way_to_end _ (inl (_, done)) = absurd (cc only done.answer_is)
+silence_is_no_way_to_end _ (inr (_, (earlier, last, is, failed))) =
+    false≢true (sym (ap last_failed is) ∙ is_last earlier last ∙ failed)
+
+-- Status 1 is for a run that a failed call stopped. This one did everything, and its last call worked.
+full_answer_is_no_failure : ¬ Exits 1 good
+full_answer_is_no_failure (inl (is_zero, _)) = absurd (omega only is_zero)
+full_answer_is_no_failure (inr (_, (earlier, last, is, failed))) =
+    false≢true (sym (ap last_failed is) ∙ is_last earlier last ∙ failed)
+
+sends_before_recording : ¬ Guarded [ reads 3 given, reads 0 ask, writes 4 ask ]
+sends_before_recording claim = elim claim.recorded_first [
+  | inl none ↦ absurd (cc only none.0)
+  | inr all ↦ absurd (cc only (sym all ∙ claim.record_is))
+]
+
+answers_before_recording : ¬ Guarded [ reads 3 given, reads 0 other, writes 1 (bytes "refused\n") ]
+answers_before_recording claim = elim claim.recorded_first [
+  | inl none ↦ absurd (cc only none.1)
+  | inr all ↦ absurd (cc only (sym all ∙ claim.record_is))
+]
+
+sends_a_refused_one : ¬ Guarded [ reads 3 given, reads 0 other, writes 6 other_line, writes 4 other ]
+sends_a_refused_one claim = absurd (cc only claim.message_is)
+
+changes_the_request :
+    ¬ Guarded [ reads 3 given, reads 0 ask, writes 6 line, writes 4 (bytes "POST /r id=pi_9&n=49\n") ]
+changes_the_request claim = absurd (cc only claim.message_is)
+
+shows_the_reply :
+    ¬ Guarded [ reads 3 given, reads 0 ask, writes 6 line, writes 4 ask, reads 5 reply, writes 1 reply ]
+shows_the_reply claim = absurd (cc only claim.answer_is)
+
+hides_a_refusal : ¬ Guarded [ reads 3 given, reads 0 other, writes 6 line ]
+hides_a_refusal claim = absurd (cc only claim.record_is)
+
+reads_a_key : ¬ Guarded [ reads 3 given, reads 7 [ 115, 107 ] ]
+reads_a_key claim = false≢true claim.nothing_else

@@ -4,6 +4,10 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 mod Texts
 mod Calls
+mod Examples
+mod Guarantee
+mod Meaning
+mod Verdict
 
 pub from Rattle.core.specs.Lemmas.Auto use auto
 from Prim.Native.Nat use ℕ, ◌≤◌
