@@ -5,30 +5,30 @@
 <circle cx="24" cy="22" r="6" fill="#ff5f57"/>
 <circle cx="44" cy="22" r="6" fill="#febc2e"/>
 <circle cx="64" cy="22" r="6" fill="#28c840"/>
-<g style="animation-delay:0.25s"><text x="22" y="60" xml:space="preserve"><tspan fill="#ffffff" font-weight="700">1. The usual way: the agent has the API key</tspan></text></g>
-<g style="animation-delay:1.15s"><text x="22" y="82" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; curl -X DELETE https://cloud/v1/servers/103 -H &quot;Authorization: Bearer $KEY&quot;</tspan></text></g>
-<g style="animation-delay:1.40s"><text x="22" y="104" xml:space="preserve"><tspan fill="#c9d1d9">  the cloud has: </tspan><tspan fill="#7ee787">101 web-1</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#7ee787">102 web-2</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#ff7b72">103 database (deleted)</tspan></text></g>
-<g style="animation-delay:1.65s"><text x="22" y="126" xml:space="preserve"></text></g>
-<g style="animation-delay:1.90s"><text x="22" y="148" xml:space="preserve"><tspan fill="#ffffff" font-weight="700">2. With Tellerslot: the agent has a rule, and no key</tspan><tspan fill="#c9d1d9">   (the database is back)</tspan></text></g>
-<g style="animation-delay:2.15s"><text x="22" y="170" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff"># See how a server is doing</tspan></text></g>
-<g style="animation-delay:2.40s"><text x="22" y="192" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff">allow GET /v1/servers/{id}</tspan></text></g>
-<g style="animation-delay:2.65s"><text x="22" y="214" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff"># Restart a server</tspan></text></g>
-<g style="animation-delay:2.90s"><text x="22" y="236" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff">allow POST /v1/servers/{id}/actions/reboot</tspan></text></g>
-<g style="animation-delay:3.15s"><text x="22" y="258" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff">show &quot;status&quot;: &quot;running&quot;</tspan></text></g>
-<g style="animation-delay:4.05s"><text x="22" y="280" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; POST /v1/servers/101/actions/reboot</tspan></text></g>
-<g style="animation-delay:4.30s"><text x="22" y="302" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#7ee787">status 201</tspan></text></g>
-<g style="animation-delay:4.55s"><text x="22" y="324" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#7ee787">&quot;status&quot;: &quot;running&quot;</tspan></text></g>
-<g style="animation-delay:5.45s"><text x="22" y="346" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; DELETE /v1/servers/103</tspan></text></g>
-<g style="animation-delay:5.70s"><text x="22" y="368" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#ff7b72">refused</tspan></text></g>
-<g style="animation-delay:6.60s"><text x="22" y="390" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; POST /v1/servers/103?_method=DELETE</tspan></text></g>
-<g style="animation-delay:6.85s"><text x="22" y="412" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#ff7b72">refused</tspan></text></g>
-<g style="animation-delay:7.75s"><text x="22" y="434" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; cat /etc/tellerslot/cloud/key</tspan></text></g>
-<g style="animation-delay:8.00s"><text x="22" y="456" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#ff7b72">cat: /etc/tellerslot/cloud/key: Permission denied</tspan></text></g>
-<g style="animation-delay:8.25s"><text x="22" y="478" xml:space="preserve"><tspan fill="#c9d1d9">  the cloud has: </tspan><tspan fill="#7ee787">101 web-1</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#7ee787">102 web-2</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#7ee787">103 database</tspan></text></g>
-<g style="animation-delay:8.50s"><text x="22" y="500" xml:space="preserve"></text></g>
-<g style="animation-delay:8.75s"><text x="22" y="522" xml:space="preserve"><tspan fill="#ffffff" font-weight="700">3. Every request is in the log, and was there before it was sent</tspan></text></g>
-<g style="animation-delay:9.00s"><text x="22" y="544" xml:space="preserve"><tspan fill="#c9d1d9">      4107e1e1e26f222b my-agent 2026-12-30T20:11:42Z allowed POST /v1/servers/101/actions/reboot</tspan></text></g>
-<g style="animation-delay:9.25s"><text x="22" y="566" xml:space="preserve"><tspan fill="#c9d1d9">      4107e1e1e26f222b my-agent 2026-12-30T20:11:42Z done status 201</tspan></text></g>
-<g style="animation-delay:9.50s"><text x="22" y="588" xml:space="preserve"><tspan fill="#c9d1d9">      15ad94d90bdce88a my-agent 2026-12-30T20:11:42Z refused DELETE /v1/servers/103</tspan></text></g>
-<g style="animation-delay:9.75s"><text x="22" y="610" xml:space="preserve"><tspan fill="#c9d1d9">      e1b161a7dd87d7ed my-agent 2026-12-30T20:11:42Z refused POST /v1/servers/103?_method=DELETE</tspan></text></g>
+<text x="22" y="60" xml:space="preserve"><tspan fill="#ffffff" font-weight="700">1. The usual way: the agent has the API key</tspan></text>
+<text x="22" y="82" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; curl -X DELETE https://cloud/v1/servers/103 -H &quot;Authorization: Bearer $KEY&quot;</tspan></text>
+<text x="22" y="104" xml:space="preserve"><tspan fill="#c9d1d9">  the cloud has: </tspan><tspan fill="#7ee787">101 web-1</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#7ee787">102 web-2</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#ff7b72">103 database (deleted)</tspan></text>
+<text x="22" y="126" xml:space="preserve"></text>
+<g style="animation-delay:1.25s"><text x="22" y="148" xml:space="preserve"><tspan fill="#ffffff" font-weight="700">2. With Tellerslot: the agent has a rule, and no key</tspan><tspan fill="#c9d1d9">   (the database is back)</tspan></text></g>
+<g style="animation-delay:1.50s"><text x="22" y="170" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff"># See how a server is doing</tspan></text></g>
+<g style="animation-delay:1.75s"><text x="22" y="192" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff">allow GET /v1/servers/{id}</tspan></text></g>
+<g style="animation-delay:2.00s"><text x="22" y="214" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff"># Restart a server</tspan></text></g>
+<g style="animation-delay:2.25s"><text x="22" y="236" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff">allow POST /v1/servers/{id}/actions/reboot</tspan></text></g>
+<g style="animation-delay:2.50s"><text x="22" y="258" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#79c0ff">show &quot;status&quot;: &quot;running&quot;</tspan></text></g>
+<g style="animation-delay:3.40s"><text x="22" y="280" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; POST /v1/servers/101/actions/reboot</tspan></text></g>
+<g style="animation-delay:3.65s"><text x="22" y="302" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#7ee787">status 201</tspan></text></g>
+<g style="animation-delay:3.90s"><text x="22" y="324" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#7ee787">&quot;status&quot;: &quot;running&quot;</tspan></text></g>
+<g style="animation-delay:4.80s"><text x="22" y="346" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; DELETE /v1/servers/103</tspan></text></g>
+<g style="animation-delay:5.05s"><text x="22" y="368" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#ff7b72">refused</tspan></text></g>
+<g style="animation-delay:5.95s"><text x="22" y="390" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; POST /v1/servers/103?_method=DELETE</tspan></text></g>
+<g style="animation-delay:6.20s"><text x="22" y="412" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#ff7b72">refused</tspan></text></g>
+<g style="animation-delay:7.10s"><text x="22" y="434" xml:space="preserve"><tspan fill="#c9d1d9">  agent&gt; cat /etc/tellerslot/cloud/key</tspan></text></g>
+<g style="animation-delay:7.35s"><text x="22" y="456" xml:space="preserve"><tspan fill="#c9d1d9">      </tspan><tspan fill="#ff7b72">cat: /etc/tellerslot/cloud/key: Permission denied</tspan></text></g>
+<g style="animation-delay:7.60s"><text x="22" y="478" xml:space="preserve"><tspan fill="#c9d1d9">  the cloud has: </tspan><tspan fill="#7ee787">101 web-1</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#7ee787">102 web-2</tspan><tspan fill="#c9d1d9">   </tspan><tspan fill="#7ee787">103 database</tspan></text></g>
+<g style="animation-delay:7.85s"><text x="22" y="500" xml:space="preserve"></text></g>
+<g style="animation-delay:8.10s"><text x="22" y="522" xml:space="preserve"><tspan fill="#ffffff" font-weight="700">3. Every request is in the log, and was there before it was sent</tspan></text></g>
+<g style="animation-delay:8.35s"><text x="22" y="544" xml:space="preserve"><tspan fill="#c9d1d9">      a170e4e0e6e6508a my-agent 2026-12-30T21:48:07Z allowed POST /v1/servers/101/actions/reboot</tspan></text></g>
+<g style="animation-delay:8.60s"><text x="22" y="566" xml:space="preserve"><tspan fill="#c9d1d9">      a170e4e0e6e6508a my-agent 2026-12-30T21:48:07Z done status 201</tspan></text></g>
+<g style="animation-delay:8.85s"><text x="22" y="588" xml:space="preserve"><tspan fill="#c9d1d9">      a00412f9daa16940 my-agent 2026-12-30T21:48:07Z refused DELETE /v1/servers/103</tspan></text></g>
+<g style="animation-delay:9.10s"><text x="22" y="610" xml:space="preserve"><tspan fill="#c9d1d9">      1ef20ac3c96d325c my-agent 2026-12-30T21:48:07Z refused POST /v1/servers/103?_method=DELETE</tspan></text></g>
 </svg>

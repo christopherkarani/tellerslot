@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws README.md's picture from what the demo really prints. It shows line by line, and stays.
+"""Draws README.md's picture from what the demo really prints. The first part is there from the start, the rest shows line by line, and all of it stays.
 
 usage: docker run --rm -e COLOR=1 -e FAST=1 tellerslot-demo | demo/picture.py > demo/demo.svg
 """
@@ -18,9 +18,11 @@ out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {wide} {high}" fon
 when = 0
 for i, line in enumerate(lines):
     # Slower where there is something to read.
-    when += 0.9 if "agent>" in line else 0.25
+    if "2. " in line or when:
+        when += 0.9 if "agent>" in line else 0.25
     parts = re.split(r"\033\[(\d+)m", line)
     text = "".join(f'<tspan fill="{COLORS[c]}"{" font-weight=" + chr(34) + "700" + chr(34) if c == "1" else ""}>{html.escape(part)}</tspan>'
                    for c, part in zip(["0", *parts[1::2]], parts[::2]) if part)
-    out.append(f'<g style="animation-delay:{when:.2f}s"><text x="22" y="{60 + 22 * i}" xml:space="preserve">{text}</text></g>')
+    shown = f'<text x="22" y="{60 + 22 * i}" xml:space="preserve">{text}</text>'
+    out.append(f'<g style="animation-delay:{when + 1:.2f}s">{shown}</g>' if when else shown)
 print("\n".join([*out, "</svg>"]))
