@@ -80,5 +80,5 @@ cp /opt/kept "$dist/tellerslot-pipe"
 same "$(refund 505)" "status 200" "programs that don't run or were changed aren't installed"
 
 "$dist/install.sh" remove stripe > /dev/null 2>&1
-same "$(ls -d $etc 2>/dev/null; ls /var/log/tellerslot/stripe | wc -l)" 1 "remove deletes the settings and the key, and keeps the log"
+same "$(ls -d $etc 2>/dev/null || true; ls /var/log/tellerslot/stripe | wc -l)" 1 "remove deletes the settings and the key, and keeps the log"
 echo "all ok"
