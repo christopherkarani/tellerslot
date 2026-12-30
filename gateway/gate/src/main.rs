@@ -25,7 +25,7 @@ const TIME: Duration = Duration::from_secs(25);
 const MOST_ANSWER: u64 = 4 << 20;
 /// For each agent. More than this many waiting requests are turned away.
 const MOST_WAITING: usize = 16;
-/// For each agent and day, so that none can fill the disk.
+/// For each agent and day, so that none can fill the disk. A line in `agents` may give another number.
 const MOST_REFUSED: u64 = 1000;
 /// There has to be room for the record before anything is sent.
 const FREE_BYTES: u64 = 1 << 20;
@@ -45,6 +45,7 @@ struct Agent {
     /// How many requests a day may change something, and how many may only read.
     changes: u64,
     reads: u64,
+    refusals: u64,
     waiting: AtomicUsize,
     /// Held while one of its requests runs, so that the counts are exact.
     today: Mutex<Counts>,
@@ -107,8 +108,12 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
     closed.extend(&own[..count.max(0) as usize]);
     closed.extend(std::fs::metadata(folder.join("key")).map(|it| it.gid()));
     for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
-        let words: Vec<&str> = line.split(' ').collect();
-        let ["agent", name, "user", user, "rule", rule, "changes", changes, "reads", reads] = words[..] else {
+        let mut words: Vec<&str> = line.split(' ').collect();
+        let most_refused = MOST_REFUSED.to_string();
+        if words.len() == 10 {
+            words.extend(["refusals", &most_refused]);
+        }
+        let ["agent", name, "user", user, "rule", rule, "changes", changes, "reads", reads, "refusals", refusals] = words[..] else {
             stop(format!("agents: a line has to be like \"agent NAME user USER rule FILE changes N reads N\": {line}"));
         };
         if !(1..=32).contains(&name.len()) || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
@@ -143,6 +148,7 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
             rule: folder.join(rule),
             changes: number(changes),
             reads: number(reads),
+            refusals: number(refusals),
             waiting: AtomicUsize::new(0),
             today: Mutex::default(),
         };
@@ -335,7 +341,7 @@ fn handle(gate: &Gate, agent: &Agent, request: &[u8], from: &UnixStream) -> io::
     end_line(&mut log)?;
     let id = new_id()?;
     let is_over = if only_reads(request) { today.reads >= agent.reads } else { today.changes >= agent.changes };
-    if is_over || today.refused >= MOST_REFUSED {
+    if is_over || today.refused >= agent.refusals {
         if !today.is_noted {
             log.write_all(format!("{id} {} {time} over-limit\n", agent.name).as_bytes())?;
             today.is_noted = true;

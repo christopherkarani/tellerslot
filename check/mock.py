@@ -37,12 +37,12 @@ def openssl(*args):
 
 
 def certificates():
-    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=test ca", "-keyout", path("ca.key"), "-out", path("ca.pem"),
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "400", "-subj", "/CN=test ca", "-keyout", path("ca.key"), "-out", path("ca.pem"),
             "-addext", "keyUsage=critical,keyCertSign,cRLSign")
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=api.mock.test", "-keyout", path("tls.key"), "-out", path("tls.csr"))
     with open(path("ext"), "w") as f:
         f.write("subjectAltName=DNS:api.mock.test\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
-    openssl("x509", "-req", "-in", path("tls.csr"), "-CA", path("ca.pem"), "-CAkey", path("ca.key"), "-days", "30", "-extfile", path("ext"), "-out", path("tls.pem"))
+    openssl("x509", "-req", "-in", path("tls.csr"), "-CA", path("ca.pem"), "-CAkey", path("ca.key"), "-days", "400", "-extfile", path("ext"), "-out", path("tls.pem"))
 
 
 class Service(BaseHTTPRequestHandler):
@@ -109,11 +109,16 @@ class Service(BaseHTTPRequestHandler):
         self.wfile.write(text)
 
 
-if not os.path.exists(path("ca.pem")):
-    certificates()
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(path("tls.pem"), path("tls.key"))
-server = ThreadingHTTPServer(("127.0.0.1", port), Service)
-server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
-print("ready", flush=True)
-server.serve_forever()
+def run(service):
+    if not os.path.exists(path("ca.pem")):
+        certificates()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(path("tls.pem"), path("tls.key"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), service)
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    print("ready", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    run(Service)
