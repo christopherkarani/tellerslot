@@ -1,8 +1,11 @@
-# For a tag such as v0.1.0: a draft release with the programs, and the demo's image for x86-64 and arm64.
+# For a tag such as v0.1.0: a release with the programs, and the demo's image for x86-64 and arm64.
+# For a change to the demo or to this: the same without publishing anything.
 name: release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["demo/**", ".github/**"]
 permissions:
   contents: read
 jobs:
@@ -48,13 +51,15 @@ jobs:
             grep -q "Permission denied" out && grep -q "refused DELETE /v1/servers/103" out
           done
       - name: Publish the image
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           TOKEN: ${{ github.token }}
         run: |
           image=ghcr.io/${GITHUB_REPOSITORY,,}-demo
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           IMAGE=$image:${GITHUB_REF_NAME#v} demo/build.sh --platform linux/amd64,linux/arm64 -t "$image:latest" --push
-      - name: Draft the release
+      - name: Add the programs to the release, or draft one
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --title "$GITHUB_REF_NAME" --notes "An early release. README.md says what is proved, what is only tested, and what hasn't been done yet."
+        run: gh release upload "$GITHUB_REF_NAME" release/* --clobber || gh release create "$GITHUB_REF_NAME" release/* --draft --prerelease --title "$GITHUB_REF_NAME" --notes "An early release. README.md says what is proved, what is only tested, and what hasn't been done yet."
