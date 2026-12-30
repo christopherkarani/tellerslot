@@ -2,6 +2,7 @@
 Description=Tellerslot gate for %i
 After=tellerslot-pipe@%i.service
 Wants=tellerslot-pipe@%i.service
+StartLimitIntervalSec=0
 
 [Service]
 User=tellerslot-gate
@@ -13,6 +14,7 @@ RuntimeDirectoryMode=0755
 LogsDirectory=tellerslot/%i
 LogsDirectoryMode=0750
 Restart=on-failure
+RestartSec=2
 
 LimitCORE=0
 NoNewPrivileges=yes

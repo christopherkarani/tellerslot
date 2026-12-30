@@ -111,7 +111,7 @@ fn call(socket: &str, tool: &Tool, given: &Value) -> Result<String, String> {
 
 fn explain(answer: &str) -> (String, bool) {
     let more = match answer.lines().next().unwrap_or("") {
-        "refused" => "The rule doesn't allow this request, so nothing was sent.",
+        "refused" => "The rule doesn't allow this request, so nothing was sent. If it is needed, a person has to do it. Don't look for another way, such as several smaller requests.",
         "unreadable" => "The request can't be read, so nothing was sent.",
         "over the daily limit" => "Nothing was sent. The limit starts again at midnight UTC.",
         "too many requests at once" => "Nothing was sent. Try again after the others are done.",

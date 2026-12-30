@@ -2,6 +2,7 @@
 Description=Tellerslot pipe for %i (has the key)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 User=tellerslot-pipe
@@ -10,6 +11,7 @@ ExecStart=/usr/local/lib/tellerslot/tellerslot-pipe /etc/tellerslot/%i /run/tell
 RuntimeDirectory=tellerslot-pipe-%i
 RuntimeDirectoryMode=0750
 Restart=on-failure
+RestartSec=2
 UMask=0077
 
 LimitCORE=0
