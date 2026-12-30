@@ -155,7 +155,7 @@ The statements are in [`core/specs`](core/specs). What ties them to the program 
 
 **Not proved:**
 
-- The gate, the pipe and the MCP front. They are about 1,300 lines of Rust. The pipe has the key, so a mistake there could leak it. These parts are tested by running them, and by [attacks on them](SECURITY.md).
+- The gate, the pipe and the MCP front. They are about 1,600 lines of Rust, with comments and tests. The pipe has the key, so a mistake there could leak it. These parts are tested by running them, and by [attacks on them](SECURITY.md).
 - How long the core takes, how much memory it uses, or that it always ends. The gate stops it after 25 seconds, and then tells the agent only that it could not finish.
 - The daily limits. The gate counts, not the core.
 - Linux. Whoever is root on the machine can read the key.
