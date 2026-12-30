@@ -42,6 +42,7 @@ For a real server, there is [a guide](GUIDE.md). It needs x86-64 Linux with syst
 
 - Nobody outside the project has reviewed it.
 - It has been tried with a pretend payment service, a pretend cloud company, and two public services that need no key. It has not been used with a real account.
+- The demo has run on x86-64 Linux, and as its arm64 version in an emulator. Nobody has reported from a real Mac yet.
 - Groups of AI agents attacked it in five rounds. None got the key or a forbidden request through, but the later rounds still found smaller problems. [All of them are listed](SECURITY.md).
 
 ## Is it for you?

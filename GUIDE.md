@@ -6,7 +6,11 @@ This guide sets up refunds at a payment company, as an example of a request with
 
 ## Set it up
 
-You need an x86-64 Linux machine (with AVX2) that runs systemd, and `gcc`, `cmake`, `curl` and `git`. On Debian or Ubuntu:
+You need an x86-64 Linux machine (with AVX2) that runs systemd.
+
+You can build Tellerslot, which also checks the proof on your machine, or use the programs that GitHub built. For the second, get `tellerslot-linux-x86_64.tar.gz` from the releases page, unpack it, and go on at step 3 with its folder instead of `dist`. They were built on Debian 12, and run on that or anything newer.
+
+To build, on Debian or Ubuntu:
 
 ```sh
 sudo apt-get install -y gcc g++ make cmake curl git xz-utils zstd
