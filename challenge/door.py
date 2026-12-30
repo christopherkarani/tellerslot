@@ -47,6 +47,7 @@ async def ask(line):
         reader, writer = await asyncio.open_unix_connection(GATE)
         try:
             writer.write(line)
+            writer.write_eof()
             return await asyncio.wait_for(reader.read(1 << 20), 40)
         finally:
             writer.close()
