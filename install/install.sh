@@ -43,11 +43,18 @@ programs() {
 # Asks for a key, and puts it in the folder.
 ask_key() {
     printf 'Its secret key (it will not be shown): '
-    [ ! -t 0 ] || stty -echo
+    if [ -t 0 ]; then
+        trap 'stty echo; exit 130' INT TERM HUP
+        stty -echo
+    fi
     read -r key || true
-    [ ! -t 0 ] || { stty echo; echo; }
+    if [ -t 0 ]; then
+        stty echo
+        trap - INT TERM HUP
+        echo
+    fi
     case $key in *[![:graph:]]*) echo "a key has no spaces" >&2; exit 1 ;; esac
-    [ "${#key}" -ge 16 ] || { echo "a key has at least 16 letters" >&2; exit 1; }
+    [ "${#key}" -ge 16 ] && [ "${#key}" -le 4096 ] || { echo "a key has 16 to 4096 letters" >&2; exit 1; }
     mkdir -p "$1"
     (umask 077; printf '%s\n' "$key" > "$1/key.new")
     chown tellerslot-pipe:tellerslot-pipe "$1/key.new"

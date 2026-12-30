@@ -21,6 +21,8 @@ Please report one privately, through "Report a vulnerability" on the repository'
 - A request that ran into a time limit may have reached the service. The log says so, but Tellerslot can't tell.
 - There is no way yet to send an `Idempotency-Key` header with a value of its own for each request.
 - If the service repeats a secret right after words that a rule shows, the agent can see its digits, full stops and minus signs.
+- Linux shows every user of a network namespace how many bytes each connection carried. An agent in the same one as the pipe can work out the length of the key, and of replies. README.md says how to keep it apart.
+- When the disk that has the log is full, nothing is sent for anyone. An agent that can write to that disk can fill it. README.md says how to keep it apart.
 - An agent's requests run one at a time, so a slow service holds up that agent, and only that one.
 
 ## Attacks so far
@@ -39,3 +41,7 @@ Before the first release, groups of AI agents (Claude) attacked it from differen
 | | When the gate stopped in the middle of a request, the agent wasn't told that the request may have arrived. | It is told. |
 | | A reply in chunks that was cut off in its last line counted as whole. | It counts as no reply. |
 | | A mistake in one agent's rule kept the gate from starting for all. | It only stops that agent. |
+| 3 | An attacker with a shell as the agent's user reached none of the five. | |
+| | A log line that was cut short, by a full disk or a power cut, ran into the next one. After a restart, that request wasn't counted against the limit. | The next line starts on its own. |
+| | The lengths of the key and of replies can be seen, and an agent can fill a disk that it shares with the log. | Listed above, with how to avoid it. |
+| | A request that waited in the gate was still sent after its client had gone. | It isn't sent. |

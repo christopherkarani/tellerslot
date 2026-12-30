@@ -63,6 +63,18 @@ echo second_key_1234567890 | "$dist/install.sh" key stripe > /dev/null
 ready
 same "$(refund 503)" "status 200" "a changed key"
 
+# In a network namespace of its own, an agent sees nothing of the pipe's connections, and still reaches the gate.
+seen='import socket; print(len(open("/proc/net/tcp").readlines()) - 1)'
+same "$(unshare -n runuser -u support -- python3 -c "$seen")" 0 "an agent in a network namespace of its own sees no connections"
+same "$(unshare -n runuser -u support -- python3 /opt/ask.py "POST /v1/refunds payment_intent=pi_3ABC&amount=5")" "status 200" "and can use the gate"
+folder=$(stat -c %i /run/tellerslot-stripe)
+systemctl restart tellerslot-gate@stripe; ready
+same "$(stat -c %i /run/tellerslot-stripe)" "$folder" "a restart keeps the gate's folder, which a container may share"
+
+chmod 600 $etc/support.rule
+same "$(tellerslot-gate check $etc | grep -c "PROBLEM.*support.rule.*denied")" 1 "check finds a rule that the gate can't read"
+chmod 644 $etc/support.rule
+
 kill -SEGV "$(systemctl show -p MainPID --value tellerslot-pipe@stripe)"
 kill -SEGV "$(systemctl show -p MainPID --value tellerslot-gate@stripe)"
 sleep 3; ready

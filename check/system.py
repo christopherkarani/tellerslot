@@ -260,6 +260,9 @@ def tools(system):
         it.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
         it.stdin.flush()
     use = lambda i, name, **fields: send({"id": i, "method": "tools/call", "params": {"name": name, "arguments": fields}})
+    use("waits", "delete_v1_things", thing="hold")
+    time.sleep(0.5)
+    send({"method": "notifications/cancelled", "params": {"requestId": "waits"}})
     use("slow", "delete_v1_things", thing="hold")
     time.sleep(0.5)
     use("dropped", "post_v1_refunds", payment_intent="pi_dropped", amount=1)
@@ -324,9 +327,14 @@ def trouble(system):
     os.chmod(system.at("etc"), 0o755)
     same(system.ask(REFUND % 5001), "refused\n", "and goes on once that is put right")
     text = open(system.at("etc/agents")).read()
+    system.write("etc/agents", "".join(f"agent a{n} user {70000 + n} rule other.rule changes 1 reads 1\n" for n in range(33)))
+    bad("33 agents are more than the pipe can serve at once", gate, "more than 32", lambda: None)
     system.write("etc/agents", text.replace(f"user {AGENT}", f"user {PIPE}"))
     bad("the pipe's user can't be an agent", gate, "can't be the user", lambda: system.write("etc/agents", text))
     text = open(system.at("etc/service")).read()
+    for old, new, want in ((r"address .*", "address 127.0.0.1", "needs a port"), ("host .*", "host api..mock", "api..mock"), ("ca .*", "ca " + system.at("etc/agents"), "no certificate")):
+        system.write("etc/service", re.sub(old, new, text))
+        bad(f"the pipe refuses the line {new[:18]}", pipe, want, lambda: None)
     system.write("etc/service", text.replace("api.mock.test", "wrong.mock.test"))
     system.pipe.kill(), system.pipe.wait(), system.start_pipe()
     count = len(system.seen())
@@ -337,6 +345,26 @@ def trouble(system):
     same((system.ask(REFUND % 6), len(system.seen())), ("no status\n", count), "a certificate that nobody vouches for")
     system.write("etc/service", text)
     system.pipe.kill(), system.pipe.wait(), system.start_pipe()
+
+
+HANG_UP = ("import socket,sys,time\ndef ask(t):\n s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(t.encode()+b'\\n');return s\n"
+           "a=ask('DELETE /v1/things/hold');time.sleep(0.5);b=ask('POST /v1/refunds payment_intent=pi_gone&amount=1');time.sleep(0.5)\n"
+           "b.close();c=ask('POST /v1/refunds payment_intent=pi_stays&amount=1');print(a.recv(99),c.recv(99))")
+
+
+def gone(system):
+    """A request that waited in the gate isn't sent once its client is gone."""
+    true("status 200" in as_user(AGENT, sys.executable, "-c", HANG_UP, system.at("gate/gate.sock")).stdout, "a slow request, with two that wait for it")
+    same(("pi_gone" in system.log(), "pi_stays" in system.log()), (False, True), "the one whose client hung up isn't sent")
+
+
+def torn(system):
+    """The end of the log was lost, as when the power goes."""
+    system.ask(REFUND % 1)
+    with open(glob.glob(system.at("log/*support-bot.log"))[0], "a") as f:
+        f.write("aaaaaaaaaaaaaaaa support-bot 2026-12-30T00:00:00Z allowed GET /v1/pa")
+    same(system.ask(REFUND % 2)[:10], "status 200", "a request after a line with no end")
+    true(re.search(r"/v1/pa\n[0-9a-f]{16} support-bot \S+ allowed POST /v1/refunds payment_intent=pi_3ABC&amount=2\n", system.log()), "has a line of its own")
 
 
 def slow(system):
@@ -421,7 +449,7 @@ def with_system(tests, **settings):
 
 
 GROUPS = {
-    "features": lambda: with_system([requests, records, users, tools, trouble]),
+    "features": lambda: with_system([requests, records, users, tools, trouble, gone, torn]),
     "slow": lambda: with_system([slow]),
     "limits": lambda: with_system([limits], limits=(3, 9)),
     "many": lambda: with_many(),

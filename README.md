@@ -64,6 +64,8 @@ sudo dist/install.sh add stripe      # asks for the host, and for the key
 sudo useradd --create-home support
 ```
 
+Two more things for a machine that matters. Give `/var/log/tellerslot` a disk partition of its own, because nothing is sent when it is full, and an agent that shares it could fill it. And run the agent in a container or another network namespace, with the gate's folder `/run/tellerslot-stripe` shared into it and the same user number: Linux tells every user on a machine how many bytes each connection carried, and so the length of the key and of each reply.
+
 **5. Write the rule.** Edit `/etc/tellerslot/stripe/support.rule`, and remove the `#` before the example in `/etc/tellerslot/stripe/agents`. Then check both, and start:
 
 ```sh
@@ -131,7 +133,7 @@ Think about what a rule adds up to. "Refund up to $50.00" allows many refunds of
 The first is on disk before anything is sent. If the disk is full, nothing is sent. Look for these:
 
 - `allowed` with no `done` line, `done could not finish`, or `done no status`: the service may or may not have got the request. Look there before you try again. Tellerslot never sends anything twice by itself.
-- `over-limit`: the agent has used up a limit for the day. Its later requests that day aren't logged, or sent.
+- `over-limit`: the agent has used up a limit for the day. Its later requests of that kind aren't sent that day, and not logged either.
 
 What went wrong before a request could be sent, such as a mistake in the rule, is in the gate's journal. The log isn't deleted by itself. The day's counts are read from it, so don't move or delete today's file, or rename an agent, unless you want its count to start again.
 

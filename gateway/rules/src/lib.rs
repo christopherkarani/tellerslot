@@ -55,9 +55,19 @@ pub struct Rule {
     pub problems: Vec<String>,
 }
 
+/// Like eprintln!, which would end the program when the journal is gone.
+#[macro_export]
+macro_rules! note {
+    ($($it:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($it)*);
+    }};
+}
+
 /// Reads a settings file, if only root and this program's own user can have changed it.
 pub fn read_settings(path: &Path) -> io::Result<Vec<u8>> {
-    let path = path.canonicalize()?;
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    let path = path.canonicalize().map_err(named)?;
     let own = unsafe { libc::geteuid() };
     for it in path.ancestors() {
         let about = it.metadata()?;
@@ -67,7 +77,7 @@ pub fn read_settings(path: &Path) -> io::Result<Vec<u8>> {
             return Err(io::Error::other(format!("others can change {}. Fix it with: chown root {0} && chmod go-w {0}", it.display())));
         }
     }
-    std::fs::read(path)
+    std::fs::read(&path).map_err(named)
 }
 
 pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];

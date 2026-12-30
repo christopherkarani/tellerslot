@@ -11,6 +11,8 @@ SupplementaryGroups=tellerslot-pipe
 ExecStart=/usr/local/lib/tellerslot/tellerslot-gate /etc/tellerslot/%i /run/tellerslot-%i/gate.sock /run/tellerslot-pipe-%i/pipe.sock /var/log/tellerslot/%i /usr/local/lib/tellerslot/tellerslot-core
 RuntimeDirectory=tellerslot-%i
 RuntimeDirectoryMode=0755
+# A container may have this folder shared into it.
+RuntimeDirectoryPreserve=restart
 LogsDirectory=tellerslot/%i
 LogsDirectoryMode=0750
 Restart=on-failure

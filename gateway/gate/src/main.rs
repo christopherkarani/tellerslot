@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tellerslot_rules::{Piece, read_settings};
+use tellerslot_rules::{Piece, note, read_settings};
 
 /// How long a core may take, which is longer than the pipe's own limit.
 const TIME: Duration = Duration::from_secs(25);
@@ -29,6 +29,9 @@ const MOST_WAITING: usize = 16;
 const MOST_REFUSED: u64 = 1000;
 /// There has to be room for the record before anything is sent.
 const FREE_BYTES: u64 = 1 << 20;
+
+/// The pipe serves this many at once, and an agent has one request at a time.
+const MOST_AGENTS: usize = 32;
 
 const NOT_FINISHED: &[u8] = b"could not finish\n";
 const NOT_SENT: &[u8] = b"not sent\n";
@@ -65,7 +68,7 @@ struct Gate {
 }
 
 fn stop(why: impl std::fmt::Display) -> ! {
-    eprintln!("tellerslot-gate: {why}");
+    note!("tellerslot-gate: {why}");
     std::process::exit(2)
 }
 
@@ -119,6 +122,9 @@ fn read_agents(folder: &Path) -> Vec<Agent> {
             today: Mutex::default(),
         };
         agents.push(agent);
+    }
+    if agents.len() > MOST_AGENTS {
+        stop(format!("agents: there are more than {MOST_AGENTS}"));
     }
     agents
 }
@@ -214,7 +220,7 @@ fn unnamed(parts: &[&[u8]]) -> io::Result<OwnedFd> {
 fn run_core(gate: &Gate, given: OwnedFd, ask: OwnedFd, log: &File) -> io::Result<Vec<u8>> {
     // With no pipe, the core still records and answers a refusal. For an allowed request, its write then fails.
     let pipe = UnixStream::connect(&gate.pipe).or_else(|e| {
-        eprintln!("tellerslot-gate: can't reach the pipe: {e}");
+        note!("tellerslot-gate: can't reach the pipe: {e}");
         UnixStream::pair().map(|both| both.0)
     })?;
     let channels: [RawFd; 4] = [given.as_raw_fd(), pipe.as_raw_fd(), pipe.as_raw_fd(), log.as_raw_fd()];
@@ -286,8 +292,13 @@ fn new_id() -> io::Result<String> {
 }
 
 /// Gives the answer, or an error from before the core was started, when nothing can have been sent.
-fn handle(gate: &Gate, agent: &Agent, request: &[u8]) -> io::Result<Vec<u8>> {
+fn handle(gate: &Gate, agent: &Agent, request: &[u8], from: &UnixStream) -> io::Result<Vec<u8>> {
     let mut today = agent.today.lock().map_err(|_| io::ErrorKind::Other)?;
+    // This may have waited for others. If nobody waits for the answer any more, they may well ask again.
+    let mut client = libc::pollfd { fd: from.as_raw_fd(), events: 0, revents: 0 };
+    if unsafe { libc::poll(&mut client, 1, 0) } < 0 || client.revents != 0 {
+        return Err(io::Error::other("the agent has gone"));
+    }
     let time = time_text(SystemTime::now());
     let day = &time[..10];
     if today.day != day {
@@ -295,6 +306,8 @@ fn handle(gate: &Gate, agent: &Agent, request: &[u8]) -> io::Result<Vec<u8>> {
     }
     let rule = read_rule(agent)?;
     let mut log = open_log(&log_path(gate, agent, day))?;
+    // If the disk was full, or the power went, the last line may have no end.
+    end_line(&mut log)?;
     let id = new_id()?;
     let is_over = if only_reads(request) { today.reads >= agent.reads } else { today.changes >= agent.changes };
     if is_over || today.refused >= MOST_REFUSED {
@@ -320,11 +333,11 @@ fn handle(gate: &Gate, agent: &Agent, request: &[u8]) -> io::Result<Vec<u8>> {
         };
         let line = format!("{id} {} {} done {outcome}\n", agent.name, time_text(SystemTime::now()));
         if let Err(e) = end_line(&mut log).and_then(|()| log.write_all(line.as_bytes())) {
-            eprintln!("tellerslot-gate: {}: can't write to the log: {e}", agent.name);
+            note!("tellerslot-gate: {}: can't write to the log: {e}", agent.name);
         }
     }
     Ok(done.unwrap_or_else(|e| {
-        eprintln!("tellerslot-gate: {}: {id}: {e}", agent.name);
+        note!("tellerslot-gate: {}: {id}: {e}", agent.name);
         NOT_FINISHED.into()
     }))
 }
@@ -362,9 +375,9 @@ fn serve(gate: &Gate, agent: &Agent, stream: UnixStream) -> io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut request = Vec::new();
     BufReader::new((&stream).take(4097)).read_until(b'\n', &mut request)?;
-    let answer = if request == b"rule\n" { read_rule(agent) } else { handle(gate, agent, &request) };
+    let answer = if request == b"rule\n" { read_rule(agent) } else { handle(gate, agent, &request, &stream) };
     let answer = answer.unwrap_or_else(|e| {
-        eprintln!("tellerslot-gate: {}: nothing was sent: {e}", agent.name);
+        note!("tellerslot-gate: {}: nothing was sent: {e}", agent.name);
         NOT_SENT.into()
     });
     leave(&stream, &answer)
@@ -372,6 +385,16 @@ fn serve(gate: &Gate, agent: &Agent, stream: UnixStream) -> io::Result<()> {
 
 fn check(path: &str) -> ! {
     if Path::new(path).is_dir() {
+        // What root can read isn't what the gate can.
+        let gate = unsafe { libc::getpwnam(c"tellerslot-gate".as_ptr()).as_ref() };
+        if let Some(gate) = gate.filter(|_| unsafe { libc::geteuid() } == 0) {
+            let failed = unsafe {
+                libc::initgroups(gate.pw_name, gate.pw_gid) != 0 || libc::setgid(gate.pw_gid) != 0 || libc::setuid(gate.pw_uid) != 0
+            };
+            if failed {
+                stop("can't become the user tellerslot-gate");
+            }
+        }
         let mut is_good = true;
         for it in read_agents(Path::new(path)) {
             if let Err(e) = read_rule(&it) {
@@ -409,7 +432,7 @@ fn main() {
     let agents = read_agents(&folder);
     // The rule is read again for each request. A mistake in one agent's doesn't stop the others.
     for e in agents.iter().filter_map(|it| read_rule(it).err()) {
-        eprintln!("tellerslot-gate: {e}");
+        note!("tellerslot-gate: {e}");
     }
     let gate = Arc::new(Gate { agents, pipe, log, core });
     for agent in &gate.agents {

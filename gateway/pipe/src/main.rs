@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tellerslot_rules::read_settings;
+use tellerslot_rules::{note, read_settings};
 
 /// The whole exchange has to fit in this, and the launcher waits a little longer.
 const TIME: Duration = Duration::from_secs(20);
@@ -32,7 +32,7 @@ struct Service {
 }
 
 fn stop(why: impl std::fmt::Display) -> ! {
-    eprintln!("tellerslot-pipe: {why}");
+    note!("tellerslot-pipe: {why}");
     std::process::exit(2)
 }
 
@@ -47,7 +47,7 @@ fn stay_private() {
         let mut limit = none;
         libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit);
         if limit.rlim_cur != libc::RLIM_INFINITY || libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) != 0 {
-            eprintln!("tellerslot-pipe: note: can't lock memory, so the key could reach swap. Set the memlock limit to infinity");
+            note!("tellerslot-pipe: note: can't lock memory, so the key could reach swap. Set the memlock limit to infinity");
         }
     }
 }
@@ -94,15 +94,27 @@ fn read_service(folder: &Path) -> Service {
     if host.is_empty() || !host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-') {
         stop("service needs a line like: host api.example.com");
     }
+    if let Err(e) = ServerName::try_from(host.as_str()) {
+        stop(format!("service: {host}: {e}"));
+    }
     if address.is_empty() {
         address = format!("{host}:443");
+    }
+    if !address.rsplit_once(':').is_some_and(|it| it.1.parse::<u16>().is_ok()) {
+        stop("service: the address needs a port, like: address 10.0.0.5:8443");
     }
     let mut roots = RootCertStore::empty();
     match ca {
         None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
         Some(path) => {
             let all = read_settings(Path::new(&path)).unwrap_or_else(|e| stop(format!("ca: {e}")));
-            roots.add_parsable_certificates(CertificateDer::pem_slice_iter(&all).flatten());
+            for it in CertificateDer::pem_slice_iter(&all) {
+                let is_added = it.map_err(|e| e.to_string()).and_then(|it| roots.add(it).map_err(|e| e.to_string()));
+                is_added.unwrap_or_else(|e| stop(format!("ca: {path}: {e}")));
+            }
+            if roots.is_empty() {
+                stop(format!("ca: {path} has no certificate"));
+            }
         }
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -268,8 +280,11 @@ fn exchange(service: &Service, request: &str) -> io::Result<Vec<u8>> {
     let until = Instant::now() + TIME;
     let mut last = io::Error::from(io::ErrorKind::NotFound);
     let mut socket = None;
-    for address in service.address.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
+    let addresses: Vec<_> = service.address.to_socket_addrs()?.collect();
+    for (i, address) in addresses.iter().enumerate() {
+        // The last ones get their turn too, and there is time left for the reply.
+        let share = until.saturating_duration_since(Instant::now()) / 2 / (addresses.len() - i) as u32;
+        match TcpStream::connect_timeout(address, share.max(Duration::from_millis(1))) {
             Ok(it) => {
                 socket = Some(it);
                 break;
@@ -296,14 +311,14 @@ fn serve(service: &Service, mut core: UnixStream) -> io::Result<()> {
     // The core was stopped, or had nothing to send.
     let Some(message) = message.strip_suffix('\n') else { return Ok(()) };
     let Some(request) = request_for(service, message) else {
-        eprintln!("tellerslot-pipe: the rule let through something that isn't a request. Run tellerslot-gate check on it");
+        note!("tellerslot-pipe: the rule let through something that isn't a request. Run tellerslot-gate check on it");
         return Ok(());
     };
     match exchange(service, &request) {
         Ok(reply) => core.write_all(&reply),
         Err(e) => {
             // rustls and std never put what was sent into an error.
-            eprintln!("tellerslot-pipe: no reply from {}: {e}", service.host);
+            note!("tellerslot-pipe: no reply from {}: {e}", service.host);
             Ok(())
         }
     }
