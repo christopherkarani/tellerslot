@@ -36,7 +36,7 @@ printf 'api.mock.test\nwrong key 1234567890\n' | "$dist/install.sh" add stripe >
 printf 'api.mock.test\nfirst_key_1234567890\n' | "$dist/install.sh" add stripe > /dev/null
 install -m 644 /opt/mock/ca.pem $etc/ca.pem
 printf 'address 127.0.0.1:8443\nca %s/ca.pem\n' $etc >> $etc/service
-same "$(tellerslot-gate check $etc | wc -l)" 1 "no agents yet"
+same "$(tellerslot-gate check $etc | grep -c "no agents yet\\|what the files say")" 2 "no agents yet"
 sed -i 's/^#agent/agent/' $etc/agents
 same "$(tellerslot-gate check $etc | head -1 | cut -d, -f1)" "support-bot is user $(id -u support)" "the agent, by check"
 tellerslot-gate check $etc/support.rule > /dev/null
